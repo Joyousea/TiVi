@@ -2,6 +2,7 @@ package com.example.player
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -10,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -23,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class WebViewController(
@@ -35,6 +38,11 @@ class WebViewController(
         fun onStreamError(sessionId: Long, reason: String)
         fun onLoadingStateChanged(sessionId: Long, isLoading: Boolean)
         fun onScriptEvaluated(sessionId: Long, scriptName: String?, rawMode: Boolean)
+        fun onStreamUrlSniffed(
+            sessionId: Long,
+            streamUrl: String,
+            headers: Map<String, String> = emptyMap()
+        ) {}
     }
 
     enum class UserAgentMode {
@@ -45,6 +53,7 @@ class WebViewController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val loadGeneration = AtomicLong(0L)
+    private val sniffedStreamForSession = AtomicBoolean(false)
 
     @Volatile
     private var activeSessionId: Long = 0L
@@ -57,6 +66,15 @@ class WebViewController(
 
     @Volatile
     private var userAgentMode: UserAgentMode = UserAgentMode.DESKTOP
+
+    @Volatile
+    private var activeUserAgent: String = DESKTOP_CHROME_UA
+
+    @Volatile
+    private var sniffingEnabled: Boolean = true
+
+    @Volatile
+    private var ignoredSniffUrls: Set<String> = emptySet()
 
     @Volatile
     var isRawMode: Boolean = false
@@ -87,6 +105,9 @@ class WebViewController(
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
+        val defaultUa = resolveUserAgent(customUa = "")
+        activeUserAgent = defaultUa
+
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -100,7 +121,7 @@ class WebViewController(
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
             allowContentAccess = false
-            userAgentString = resolveUserAgent(customUa = "")
+            userAgentString = defaultUa
         }
 
         webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME)
@@ -117,6 +138,20 @@ class WebViewController(
                     url == ABOUT_BLANK)
             }
 
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val targetUrl = request?.url?.toString().orEmpty()
+                if (targetUrl.isNotBlank()) {
+                    trySniffStreamUrl(
+                        rawUrl = targetUrl,
+                        requestHeaders = request?.requestHeaders.orEmpty()
+                    )
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 val targetUrl = url.orEmpty()
@@ -131,8 +166,8 @@ class WebViewController(
                 if (targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 val session = activeSessionId
                 val generation = loadGeneration.get()
-                mainHandler.post {
-                    if (session != activeSessionId || generation != loadGeneration.get()) return@post
+                runOnMainImmediate {
+                    if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
                     currentUrl = targetUrl
                     injectAppropriateScripts(session, targetUrl)
                     if (isRawMode) {
@@ -177,21 +212,32 @@ class WebViewController(
         }
     }
 
-    fun load(sessionId: Long, source: StreamSource) {
-        mainHandler.post {
-            activeSessionId = sessionId
-            val generation = loadGeneration.incrementAndGet()
-            firstFrameNotifiedForSession = false
-            currentSource = source
-            currentUrl = source.url
+    fun load(
+        sessionId: Long,
+        source: StreamSource,
+        enableStreamSniffing: Boolean = true,
+        ignoredUrls: Set<String> = emptySet()
+    ) {
+        activeSessionId = sessionId
+        val generation = loadGeneration.incrementAndGet()
+        sniffedStreamForSession.set(false)
+        sniffingEnabled = enableStreamSniffing
+        ignoredSniffUrls = ignoredUrls.toSet()
+        firstFrameNotifiedForSession = false
+        currentSource = source
+        currentUrl = source.url
 
+        runOnMainImmediate {
+            if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
             cancelPageTimeout()
             webView.onResume()
             webView.resumeTimers()
             webView.visibility = View.VISIBLE
             updateWebViewFocusability()
 
-            webView.settings.userAgentString = resolveUserAgent(source.userAgent)
+            val resolvedUa = resolveUserAgent(source.userAgent)
+            activeUserAgent = resolvedUa
+            webView.settings.userAgentString = resolvedUa
             callbacks.onLoadingStateChanged(sessionId, true)
 
             schedulePageTimeout(sessionId, generation)
@@ -208,13 +254,24 @@ class WebViewController(
         }
     }
 
+    fun setSniffingEnabled(enabled: Boolean) {
+        sniffingEnabled = enabled
+    }
+
+    fun setIgnoredSniffUrls(urls: Set<String>) {
+        ignoredSniffUrls = urls.toSet()
+    }
+
     fun setUserAgentMode(mode: UserAgentMode, reloadIfActive: Boolean = true) {
         if (userAgentMode == mode) return
         userAgentMode = mode
-        mainHandler.post {
+        runOnMainImmediate {
             val customUa = currentSource?.userAgent.orEmpty()
-            webView.settings.userAgentString = resolveUserAgent(customUa)
+            val resolvedUa = resolveUserAgent(customUa)
+            activeUserAgent = resolvedUa
+            webView.settings.userAgentString = resolvedUa
             if (reloadIfActive && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                sniffedStreamForSession.set(false)
                 webView.reload()
             }
         }
@@ -225,16 +282,17 @@ class WebViewController(
     fun setRawMode(enabled: Boolean, reloadCurrent: Boolean = true) {
         if (isRawMode == enabled) return
         isRawMode = enabled
-        mainHandler.post {
+        runOnMainImmediate {
             updateWebViewFocusability()
             if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                sniffedStreamForSession.set(false)
                 webView.reload()
             }
         }
     }
 
     fun setMuted(muted: Boolean) {
-        mainHandler.post {
+        runOnMainImmediate {
             val js = """
                 (function() {
                     var muteState = ${if (muted) "true" else "false"};
@@ -258,7 +316,7 @@ class WebViewController(
     }
 
     fun setPaused(paused: Boolean) {
-        mainHandler.post {
+        runOnMainImmediate {
             val js = """
                 (function() {
                     var shouldPause = ${if (paused) "true" else "false"};
@@ -283,17 +341,20 @@ class WebViewController(
     }
 
     fun hardStop() {
-        mainHandler.post {
-            loadGeneration.incrementAndGet()
-            cancelPageTimeout()
-            currentUrl = ""
-            currentSource = null
-            firstFrameNotifiedForSession = false
+        loadGeneration.incrementAndGet()
+        sniffedStreamForSession.set(false)
+        firstFrameNotifiedForSession = false
+        currentUrl = ""
+        currentSource = null
+        cancelPageTimeout()
 
-            webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null)
-            webView.stopLoading()
-            webView.loadUrl(ABOUT_BLANK)
-            webView.onPause()
+        runOnMainImmediate {
+            cancelPageTimeout()
+            runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
+            runCatching { webView.stopLoading() }
+            runCatching { webView.loadUrl(ABOUT_BLANK) }
+            runCatching { webView.onPause() }
+            runCatching { webView.pauseTimers() }
             webView.visibility = View.GONE
         }
     }
@@ -302,10 +363,47 @@ class WebViewController(
         hardStop()
         scriptsObserverJob?.cancel()
         scope.cancel()
-        mainHandler.post {
-            webView.removeJavascriptInterface(JS_BRIDGE_NAME)
-            webView.destroy()
+        runOnMainImmediate {
+            runCatching { webView.removeJavascriptInterface(JS_BRIDGE_NAME) }
+            runCatching { webView.destroy() }
         }
+    }
+
+    fun trySniffStreamUrl(
+        rawUrl: String,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): Boolean {
+        if (!sniffingEnabled || isRawMode) return false
+        val session = activeSessionId
+        val generation = loadGeneration.get()
+        if (session <= 0L) return false
+
+        val normalizedUrl = rawUrl.trim()
+        if (normalizedUrl.isEmpty() || normalizedUrl == ABOUT_BLANK) return false
+        if (ignoredSniffUrls.contains(normalizedUrl)) return false
+        if (!isSniffableStreamUrl(normalizedUrl)) return false
+        if (!sniffedStreamForSession.compareAndSet(false, true)) return false
+
+        val headers = buildSniffedHeaders(
+            requestHeaders = requestHeaders,
+            pageUrl = currentUrl,
+            fallbackUserAgent = activeUserAgent,
+            fallbackReferer = currentSource?.referer.orEmpty()
+        )
+
+        runOnMainImmediate {
+            if (session != activeSessionId ||
+                generation != loadGeneration.get() ||
+                isRawMode ||
+                !sniffingEnabled
+            ) {
+                sniffedStreamForSession.set(false)
+                return@runOnMainImmediate
+            }
+            cancelPageTimeout()
+            callbacks.onStreamUrlSniffed(session, normalizedUrl, headers)
+        }
+        return true
     }
 
     private fun hotReloadScriptsOnCurrentPage() {
@@ -365,7 +463,7 @@ class WebViewController(
 
     private fun findMatchingUserScripts(url: String, scripts: List<UserScript>): List<UserScript> {
         if (url.isBlank()) return emptyList()
-        val host = runCatching { android.net.Uri.parse(url).host.orEmpty() }.getOrDefault("")
+        val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
         return scripts.filter { script ->
             if (!script.enabled) return@filter false
             val pattern = script.matchPattern.trim()
@@ -425,12 +523,23 @@ class WebViewController(
         callbacks.onFirstFrameRendered(sessionId)
     }
 
+    private fun runOnMainImmediate(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     private inner class TiviJsBridge {
         @JavascriptInterface
         fun onVideoDetected() {
             val session = activeSessionId
+            val generation = loadGeneration.get()
             mainHandler.post {
-                notifyFirstFrameOnce(session)
+                if (session == activeSessionId && generation == loadGeneration.get()) {
+                    notifyFirstFrameOnce(session)
+                }
             }
         }
     }
@@ -438,12 +547,117 @@ class WebViewController(
     companion object {
         private const val ABOUT_BLANK = "about:blank"
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
-        private const val PAGE_LOAD_TIMEOUT_MS = 15_000L
+        const val PAGE_LOAD_TIMEOUT_MS = 15_000L
 
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        private val STREAM_EXT_PATH_REGEX = Regex("""\.(m3u8|flv)$""", RegexOption.IGNORE_CASE)
+        private val STREAM_EXT_QUERY_REGEX =
+            Regex("""(?:^|&)(?:format|type|ext|output|stream_type)=(m3u8|flv)(?:&|$)""", RegexOption.IGNORE_CASE)
+
+        private val STATIC_NON_STREAM_EXTS = listOf(
+            ".ts", ".m4s", ".jpg", ".jpeg", ".png", ".gif", ".webp",
+            ".svg", ".css", ".js", ".mjs", ".woff", ".woff2", ".ttf",
+            ".ico", ".vtt", ".srt", ".json", ".xml", ".html", ".htm"
+        )
+
+        private val AD_HOST_KEYWORDS = listOf(
+            "doubleclick", "googlesyndication", "googleadservices", "google-analytics",
+            "adservice", "adserver", "adsystem", "adsrvr", "adnxs", "admob",
+            "taboola", "outbrain", "moatads", "scorecardresearch", "criteo"
+        )
+
+        private val AD_OR_SEGMENT_PATH_REGEX = Regex(
+            """(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isSniffableStreamUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return false
+
+            val lower = trimmed.lowercase()
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
+
+            val withoutFragment = lower.substringBefore('#')
+            val withoutQuery = withoutFragment.substringBefore('?')
+            val query = withoutFragment.substringAfter('?', "")
+
+            val schemeIdx = withoutQuery.indexOf("://")
+            if (schemeIdx < 0) return false
+            val afterScheme = withoutQuery.substring(schemeIdx + 3)
+            val host = afterScheme.substringBefore('/').substringBefore(':')
+            val path = if (afterScheme.contains('/')) "/" + afterScheme.substringAfter('/') else "/"
+
+            if (host.isBlank()) return false
+            if (AD_HOST_KEYWORDS.any { host.contains(it) }) return false
+            if (STATIC_NON_STREAM_EXTS.any { path.endsWith(it) }) return false
+
+            val isStreamExtension = STREAM_EXT_PATH_REGEX.containsMatchIn(path) ||
+                STREAM_EXT_QUERY_REGEX.containsMatchIn(query)
+            if (!isStreamExtension) return false
+
+            if (AD_OR_SEGMENT_PATH_REGEX.containsMatchIn(path)) return false
+            if (query.isNotBlank() &&
+                (query.contains("ad_type=") ||
+                    query.contains("adslot=") ||
+                    query.contains("adunit=") ||
+                    query.contains("preroll") ||
+                    query.contains("midroll") ||
+                    query.contains("guanggao"))
+            ) {
+                return false
+            }
+
+            return true
+        }
+
+        fun buildSniffedHeaders(
+            requestHeaders: Map<String, String>,
+            pageUrl: String,
+            fallbackUserAgent: String,
+            fallbackReferer: String
+        ): Map<String, String> {
+            val result = LinkedHashMap<String, String>()
+            var ua = ""
+            var referer = ""
+            var origin = ""
+
+            for ((key, value) in requestHeaders) {
+                val cleanValue = value.trim()
+                if (cleanValue.isEmpty()) continue
+                when {
+                    key.equals("User-Agent", ignoreCase = true) -> ua = cleanValue
+                    key.equals("Referer", ignoreCase = true) -> referer = cleanValue
+                    key.equals("Origin", ignoreCase = true) -> origin = cleanValue
+                }
+            }
+
+            val resolvedUa = ua.ifBlank { fallbackUserAgent.trim().ifBlank { DESKTOP_CHROME_UA } }
+            val resolvedReferer = referer.ifBlank {
+                fallbackReferer.trim().ifBlank {
+                    if (pageUrl.startsWith("http://", ignoreCase = true) ||
+                        pageUrl.startsWith("https://", ignoreCase = true)
+                    ) {
+                        pageUrl
+                    } else {
+                        ""
+                    }
+                }
+            }
+
+            result["User-Agent"] = resolvedUa
+            if (resolvedReferer.isNotBlank()) {
+                result["Referer"] = resolvedReferer
+            }
+            if (origin.isNotBlank()) {
+                result["Origin"] = origin
+            }
+            return result
+        }
 
         private val STOP_ALL_MEDIA_JS = """
             (function() {
@@ -463,8 +677,9 @@ class WebViewController(
                     var medias = doc.querySelectorAll('video, audio');
                     for (var i = 0; i < medias.length; i++) {
                         try {
-                            medias[i].pause();
                             medias[i].muted = true;
+                            medias[i].volume = 0;
+                            medias[i].pause();
                             medias[i].removeAttribute('src');
                             medias[i].load();
                         } catch (e) {}
@@ -480,14 +695,44 @@ class WebViewController(
 
         private val UNIVERSAL_FULLSCREEN_HIJACK_JS = """
             (function() {
-                if (window.__TIVIAUTO_RESIZE_ACTIVE__) return;
+                if (window.__TIVIAUTO_INJECTED__ || window.__TIVIAUTO_RESIZE_ACTIVE__) return;
+                window.__TIVIAUTO_INJECTED__ = true;
                 window.__TIVIAUTO_RESIZE_ACTIVE__ = true;
 
+                var HIJACK_TIMEOUT_MS = 15000;
+                var CLICK_THROTTLE_MS = 2500;
+                var startTime = Date.now();
                 var pageUrl = (window.location.href || '').toLowerCase();
                 var isDouyu = pageUrl.indexOf('douyu') !== -1;
                 var isHuya = pageUrl.indexOf('huya') !== -1;
                 var isDirectM3u = pageUrl.indexOf('.m3u8') !== -1 || pageUrl.indexOf('.m3u') !== -1;
                 var needScaleHalf = !(isDouyu || isHuya || isDirectM3u);
+
+                var PLAY_BTN_SELECTORS = [
+                    '.play-btn',
+                    '.btn-play',
+                    '.play-icon',
+                    '.tv-play-btn',
+                    '.player-play-btn',
+                    '#playBtn',
+                    '#play-btn',
+                    '.vjs-big-play-button',
+                    '.prism-big-play-btn',
+                    '.xgplayer-start',
+                    '.dplayer-play-icon',
+                    '.art-state',
+                    '.jw-icon-playback',
+                    '.bilibili-player-video-btn-start',
+                    '.txp_btn_play',
+                    '.cntv-play-btn',
+                    '.video-play-btn',
+                    '.poster-play',
+                    '.icon-play',
+                    '[data-action="play"]',
+                    '[aria-label*="播放"]',
+                    '[aria-label*="Play" i]',
+                    '[title*="播放"]'
+                ];
 
                 var notified = false;
                 var attempts = 0;
@@ -497,6 +742,83 @@ class WebViewController(
                     notified = true;
                     if (window.$JS_BRIDGE_NAME && typeof window.$JS_BRIDGE_NAME.onVideoDetected === 'function') {
                         window.$JS_BRIDGE_NAME.onVideoDetected();
+                    }
+                }
+
+                function isElementVisible(el, doc) {
+                    if (!el || !el.getBoundingClientRect) return false;
+                    try {
+                        var win = doc.defaultView || window;
+                        var style = win.getComputedStyle ? win.getComputedStyle(el) : null;
+                        if (style && (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') === 0)) {
+                            return false;
+                        }
+                        var rect = el.getBoundingClientRect();
+                        return rect.width > 0 && rect.height > 0;
+                    } catch (e) {
+                        return false;
+                    }
+                }
+
+                function dispatchSimulatedClick(el, doc) {
+                    if (!el) return false;
+                    var now = Date.now();
+                    var lastTs = parseInt(el.getAttribute('data-tiviauto-click-ts') || '0', 10);
+                    if (now - lastTs < CLICK_THROTTLE_MS) return false;
+                    el.setAttribute('data-tiviauto-click-ts', String(now));
+                    try {
+                        var win = doc.defaultView || window;
+                        var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : { left: 0, top: 0, width: 10, height: 10 };
+                        var cx = rect.left + rect.width / 2;
+                        var cy = rect.top + rect.height / 2;
+                        var opts = { bubbles: true, cancelable: true, view: win, clientX: cx, clientY: cy };
+                        if (typeof win.PointerEvent === 'function') {
+                            el.dispatchEvent(new win.PointerEvent('pointerdown', opts));
+                            el.dispatchEvent(new win.PointerEvent('pointerup', opts));
+                        }
+                        el.dispatchEvent(new win.MouseEvent('mousedown', opts));
+                        el.dispatchEvent(new win.MouseEvent('mouseup', opts));
+                        if (typeof el.click === 'function') {
+                            el.click();
+                        } else {
+                            el.dispatchEvent(new win.MouseEvent('click', opts));
+                        }
+                        return true;
+                    } catch (e) {
+                        try {
+                            if (typeof el.click === 'function') el.click();
+                            return true;
+                        } catch (e2) {
+                            return false;
+                        }
+                    }
+                }
+
+                function triggerPlayButtons(doc, hasPlayingVideo) {
+                    if (!doc || hasPlayingVideo) return;
+                    var clicked = false;
+                    for (var s = 0; s < PLAY_BTN_SELECTORS.length; s++) {
+                        try {
+                            var btns = doc.querySelectorAll(PLAY_BTN_SELECTORS[s]);
+                            for (var b = 0; b < btns.length; b++) {
+                                if (isElementVisible(btns[b], doc) && dispatchSimulatedClick(btns[b], doc)) {
+                                    clicked = true;
+                                    break;
+                                }
+                            }
+                        } catch (e) {}
+                        if (clicked) break;
+                    }
+                    if (!clicked) {
+                        try {
+                            var playerBox = doc.querySelector('#player');
+                            if (playerBox && isElementVisible(playerBox, doc)) {
+                                var innerVideo = playerBox.querySelector('video');
+                                if (!innerVideo || innerVideo.paused) {
+                                    dispatchSimulatedClick(playerBox, doc);
+                                }
+                            }
+                        } catch (e) {}
                     }
                 }
 
@@ -588,11 +910,20 @@ class WebViewController(
                 function scanDocument(doc, hostFrame) {
                     if (!doc) return null;
                     var videos = doc.querySelectorAll('video');
+                    var foundVideo = null;
                     for (var i = 0; i < videos.length; i++) {
                         if (applyVideoFullscreen(videos[i], doc, hostFrame)) {
-                            return videos[i];
+                            foundVideo = videos[i];
+                            break;
                         }
                     }
+
+                    var isPlaying = !!(foundVideo && !foundVideo.paused && foundVideo.readyState >= 2);
+                    if (!isPlaying) {
+                        triggerPlayButtons(doc, false);
+                    }
+                    if (foundVideo) return foundVideo;
+
                     var frames = doc.querySelectorAll('iframe');
                     for (var j = 0; j < frames.length; j++) {
                         try {
@@ -607,7 +938,8 @@ class WebViewController(
                 function runTick() {
                     var activeVideo = scanDocument(document, null);
                     attempts++;
-                    if ((activeVideo && !activeVideo.paused && activeVideo.readyState >= 3) || attempts > 30) {
+                    var elapsed = Date.now() - startTime;
+                    if ((activeVideo && !activeVideo.paused && activeVideo.readyState >= 3) || elapsed >= HIJACK_TIMEOUT_MS || attempts > 30) {
                         if (window.__TIVIAUTO_RESIZE_TIMER__) {
                             clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);
                             window.__TIVIAUTO_RESIZE_TIMER__ = null;

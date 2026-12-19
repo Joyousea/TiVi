@@ -10,6 +10,7 @@ import com.example.model.EngineType
 import com.example.model.StreamSource
 import com.example.player.DualEngineManager
 import com.example.player.ExoPlayerController
+import com.example.player.WebViewController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -97,6 +98,40 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `isSniffableStreamUrl accepts live streams and rejects ads segments and static files`() {
+        assertTrue(WebViewController.isSniffableStreamUrl("https://live.cdn.cctv.com/cctv1/index.m3u8"))
+        assertTrue(WebViewController.isSniffableStreamUrl("https://hls.jstv.com/live/jsws.m3u8?token=abc"))
+        assertTrue(WebViewController.isSniffableStreamUrl("https://pull-flv.example.com/live/stream.flv?auth=xyz"))
+        assertTrue(WebViewController.isSniffableStreamUrl("https://broadcast.cctv.com/live/cctv5.m3u8?download=0"))
+        assertTrue(WebViewController.isSniffableStreamUrl("https://road.cdn.example.com/upload/index.m3u8"))
+        assertTrue(WebViewController.isSniffableStreamUrl("https://example.com/live?id=1&format=m3u8"))
+
+        assertFalse(WebViewController.isSniffableStreamUrl("https://doubleclick.net/stream.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/ads/live.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/guanggao/intro.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/live/preroll.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/live/ad_123.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/live/seg001.ts"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/assets/player.js?ref=a.m3u8"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/live/master.m3u8?ad_type=video"))
+        assertFalse(WebViewController.isSniffableStreamUrl("blob:https://tv.cctv.com/1234-5678"))
+        assertFalse(WebViewController.isSniffableStreamUrl("https://example.com/thumb.jpg"))
+    }
+
+    @Test
+    fun `buildSniffedHeaders preserves request headers and applies desktop fallbacks`() {
+        val headers = WebViewController.buildSniffedHeaders(
+            requestHeaders = mapOf("Origin" to "https://tv.cctv.com"),
+            pageUrl = "https://tv.cctv.com/live/cctv1/",
+            fallbackUserAgent = "",
+            fallbackReferer = ""
+        )
+        assertEquals(WebViewController.DESKTOP_CHROME_UA, headers["User-Agent"])
+        assertEquals("https://tv.cctv.com/live/cctv1/", headers["Referer"])
+        assertEquals("https://tv.cctv.com", headers["Origin"])
+    }
+
+    @Test
     fun `dualEngineManager ignores stale session errors and fails over on active session`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val playerView = PlayerView(context)
@@ -159,6 +194,90 @@ class DualEngineAndMacroTest {
         assertEquals(1, manager.getCurrentSourceIndex())
         assertEquals(listOf("已自动切换至线路 2"), notices)
         assertTrue(errors.isEmpty())
+
+        manager.release()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
+
+    @Test
+    fun `dualEngineManager takes over sniffed stream with ExoPlayer and falls back cleanly on error`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val playerView = PlayerView(context)
+        val webView = WebView(context)
+        val repo = Repository.getInstance(context)
+
+        val notices = mutableListOf<String>()
+        val engines = mutableListOf<Pair<Int, EngineType>>()
+        val errors = mutableListOf<String>()
+
+        val manager = DualEngineManager(
+            context = context,
+            playerView = playerView,
+            webView = webView,
+            repository = repo,
+            listener = object : DualEngineManager.Listener {
+                override fun onEngineChanged(channel: Channel, sourceIndex: Int, engineType: EngineType) {
+                    engines.add(sourceIndex to engineType)
+                }
+
+                override fun onLoadingChanged(isLoading: Boolean) = Unit
+                override fun onFirstFrameRendered(channel: Channel, sourceIndex: Int) = Unit
+                override fun onOsdNotice(message: String) {
+                    notices.add(message)
+                }
+
+                override fun onPlaybackError(channel: Channel, reason: String) {
+                    errors.add(reason)
+                }
+            }
+        )
+
+        assertEquals(WebViewController.UserAgentMode.DESKTOP, manager.webController.getUserAgentMode())
+
+        val webChannel = Channel(
+            id = "web_cctv1",
+            name = "CCTV-1",
+            group = "官方网页",
+            sources = mutableListOf(
+                StreamSource("https://tv.cctv.com/live/cctv1/", EngineType.WEB, label = "网页1")
+            )
+        )
+
+        manager.playChannel(webChannel)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(EngineType.WEB, manager.getCurrentEngineType())
+        val webSession = manager.currentSessionId
+
+        val sniffedUrl = "https://live.cdn.cctv.com/cctv1/index.m3u8"
+        manager.webCallbacks.onStreamUrlSniffed(
+            sessionId = webSession,
+            streamUrl = sniffedUrl,
+            headers = mapOf("Referer" to "https://tv.cctv.com/live/cctv1/")
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        val exoSession = manager.currentSessionId
+        assertNotEquals(webSession, exoSession)
+        assertEquals(EngineType.EXO, manager.getCurrentEngineType())
+        assertTrue(notices.contains(DualEngineManager.OSD_NATIVE_TAKEOVER_NOTICE))
+
+        // If native takeover fails, manager falls back to the original WEB source without looping
+        manager.exoCallbacks.onStreamError(exoSession, "HLS 403")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        assertEquals(EngineType.WEB, manager.getCurrentEngineType())
+        assertTrue(notices.contains(DualEngineManager.OSD_SNIFF_FALLBACK_NOTICE))
+        assertTrue(errors.isEmpty())
+
+        // Blacklisted sniffed URL should not re-trigger takeover
+        val fallbackWebSession = manager.currentSessionId
+        manager.webCallbacks.onStreamUrlSniffed(
+            sessionId = fallbackWebSession,
+            streamUrl = sniffedUrl,
+            headers = emptyMap()
+        )
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(EngineType.WEB, manager.getCurrentEngineType())
 
         manager.release()
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()

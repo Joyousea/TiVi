@@ -143,14 +143,36 @@ class MainActivityTest {
         assertEquals(View.GONE, rawBadge.visibility)
 
         // 6. Layer 4 -> Numeric key shows jump card and commits after 1.5s debounce
+        val quickBar = activity.findViewById<LinearLayout>(R.id.topRightQuickBar)
+        val manageCard = activity.findViewById<View>(R.id.manageDialogCard)
+        val btnQuickManage = activity.findViewById<View>(R.id.btnQuickManage)
+
         activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_2))
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals(View.VISIBLE, numericCard.visibility)
+        assertEquals(View.GONE, quickBar.visibility)
         assertEquals("2", tvNumericInput.text.toString())
 
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(1600, TimeUnit.MILLISECONDS)
         assertEquals(View.GONE, numericCard.visibility)
         assertEquals(View.VISIBLE, osdContainer.visibility)
+        assertEquals(View.VISIBLE, quickBar.visibility)
         assertTrue(tvOsdChannelName.text.toString().isNotBlank())
+
+        // 7. Quick bar "扫码管理" hides OSD/quick bar and opens LAN manage dialog
+        btnQuickManage.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, osdContainer.visibility)
+        assertEquals(View.GONE, quickBar.visibility)
+        assertEquals(View.VISIBLE, manageOverlay.visibility)
+
+        // 8. Clicking inside manageDialogCard keeps dialog open; clicking backdrop dismisses it
+        manageCard.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, manageOverlay.visibility)
+
+        manageOverlay.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, manageOverlay.visibility)
     }
 }

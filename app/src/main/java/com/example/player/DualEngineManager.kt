@@ -45,11 +45,16 @@ class DualEngineManager(
     private var currentEngineType: EngineType = EngineType.EXO
     private val attemptedIndices = LinkedHashSet<Int>()
 
+    private var isPlayingSniffedStream: Boolean = false
+    private var activeSniffedStreamUrl: String = ""
+    private var suppressSniffForCurrentSource: Boolean = false
+    private val failedSniffedUrls = LinkedHashSet<String>()
+
     private var pausedByFocusLoss = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        mainHandler.post {
+        runOnMainImmediate {
             when (focusChange) {
                 AudioManager.AUDIOFOCUS_LOSS -> {
                     pausedByFocusLoss = true
@@ -60,11 +65,16 @@ class DualEngineManager(
                     muteOrPauseActiveEngine(pause = true, muted = true)
                 }
                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    exoController.setVolume(0.2f)
+                    if (currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO) {
+                        exoController.setVolume(0.2f)
+                    }
                 }
                 AudioManager.AUDIOFOCUS_GAIN -> {
-                    exoController.setVolume(1.0f)
-                    webController.setMuted(false)
+                    if (currentEngineType == EngineType.EXO || currentEngineType == EngineType.AUTO) {
+                        exoController.setVolume(1.0f)
+                    } else {
+                        webController.setMuted(false)
+                    }
                     if (pausedByFocusLoss) {
                         pausedByFocusLoss = false
                         resumeActiveEngine()
@@ -76,23 +86,23 @@ class DualEngineManager(
 
     val exoCallbacks = object : ExoPlayerController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            mainHandler.post {
-                if (sessionId != currentSessionId) return@post
-                val channel = currentChannel ?: return@post
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
+                val channel = currentChannel ?: return@runOnMainImmediate
                 listener.onLoadingChanged(false)
                 listener.onFirstFrameRendered(channel, currentSourceIndex)
             }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
-            mainHandler.post {
+            runOnMainImmediate {
                 handleSessionError(sessionId, reason)
             }
         }
 
         override fun onLoadingStateChanged(sessionId: Long, isLoading: Boolean) {
-            mainHandler.post {
-                if (sessionId != currentSessionId) return@post
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
                 listener.onLoadingChanged(isLoading)
             }
         }
@@ -100,33 +110,43 @@ class DualEngineManager(
 
     val webCallbacks = object : WebViewController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            mainHandler.post {
-                if (sessionId != currentSessionId) return@post
-                val channel = currentChannel ?: return@post
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
+                val channel = currentChannel ?: return@runOnMainImmediate
                 listener.onLoadingChanged(false)
                 listener.onFirstFrameRendered(channel, currentSourceIndex)
             }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
-            mainHandler.post {
+            runOnMainImmediate {
                 handleSessionError(sessionId, reason)
             }
         }
 
         override fun onLoadingStateChanged(sessionId: Long, isLoading: Boolean) {
-            mainHandler.post {
-                if (sessionId != currentSessionId) return@post
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
                 listener.onLoadingChanged(isLoading)
             }
         }
 
         override fun onScriptEvaluated(sessionId: Long, scriptName: String?, rawMode: Boolean) {
-            mainHandler.post {
-                if (sessionId != currentSessionId) return@post
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
                 if (rawMode) {
                     listener.onOsdNotice("已进入原始网页模式")
                 }
+            }
+        }
+
+        override fun onStreamUrlSniffed(
+            sessionId: Long,
+            streamUrl: String,
+            headers: Map<String, String>
+        ) {
+            runOnMainImmediate {
+                handleSniffedStreamTakeover(sessionId, streamUrl, headers)
             }
         }
     }
@@ -135,27 +155,38 @@ class DualEngineManager(
     val webController: WebViewController = WebViewController(webView, repository, webCallbacks)
 
     fun playChannel(channel: Channel, preferredSourceIndex: Int = 0) {
-        mainHandler.post {
+        runOnMainImmediate {
             if (channel.sources.isEmpty()) {
                 listener.onPlaybackError(channel, "当前频道没有可用播放线路")
-                return@post
+                return@runOnMainImmediate
             }
             val safeIndex = preferredSourceIndex.coerceIn(0, channel.sources.lastIndex)
             currentChannel = channel.deepCopy()
             attemptedIndices.clear()
+            failedSniffedUrls.clear()
+            suppressSniffForCurrentSource = false
+            isPlayingSniffedStream = false
+            activeSniffedStreamUrl = ""
             pausedByFocusLoss = false
 
+            silenceAndStopBothEngines()
             requestAudioFocus()
             startSourceInternal(safeIndex)
         }
     }
 
     fun switchSource(sourceIndex: Int) {
-        mainHandler.post {
-            val channel = currentChannel ?: return@post
-            if (sourceIndex !in channel.sources.indices) return@post
+        runOnMainImmediate {
+            val channel = currentChannel ?: return@runOnMainImmediate
+            if (sourceIndex !in channel.sources.indices) return@runOnMainImmediate
             attemptedIndices.clear()
+            failedSniffedUrls.clear()
+            suppressSniffForCurrentSource = false
+            isPlayingSniffedStream = false
+            activeSniffedStreamUrl = ""
             pausedByFocusLoss = false
+
+            silenceAndStopBothEngines()
             requestAudioFocus()
             startSourceInternal(sourceIndex)
             listener.onOsdNotice("已切换至线路 ${sourceIndex + 1}")
@@ -163,13 +194,16 @@ class DualEngineManager(
     }
 
     fun stopAll() {
-        mainHandler.post {
-            currentSessionId = sessionCounter.incrementAndGet()
+        currentSessionId = sessionCounter.incrementAndGet()
+        runOnMainImmediate {
             currentChannel = null
             attemptedIndices.clear()
+            failedSniffedUrls.clear()
+            suppressSniffForCurrentSource = false
+            isPlayingSniffedStream = false
+            activeSniffedStreamUrl = ""
             pausedByFocusLoss = false
-            exoController.hardStop()
-            webController.hardStop()
+            silenceAndStopBothEngines()
             abandonAudioFocus()
             listener.onLoadingChanged(false)
         }
@@ -187,7 +221,7 @@ class DualEngineManager(
 
     fun getCurrentEngineType(): EngineType = currentEngineType
 
-    private fun startSourceInternal(sourceIndex: Int) {
+    private fun startSourceInternal(sourceIndex: Int, keepSniffDisabled: Boolean = false) {
         val channel = currentChannel ?: return
         val source = channel.sources.getOrNull(sourceIndex) ?: return
 
@@ -195,34 +229,121 @@ class DualEngineManager(
         currentSessionId = sessionId
         currentSourceIndex = sourceIndex
         attemptedIndices.add(sourceIndex)
+        isPlayingSniffedStream = false
+        activeSniffedStreamUrl = ""
+        suppressSniffForCurrentSource = keepSniffDisabled
 
         val resolvedEngine = resolveEngine(source)
         currentEngineType = resolvedEngine
 
-        exoController.hardStop()
-        webController.hardStop()
+        silenceAndStopBothEngines()
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
         listener.onLoadingChanged(true)
 
         when (resolvedEngine) {
-            EngineType.EXO, EngineType.AUTO -> exoController.play(sessionId, source)
-            EngineType.WEB -> webController.load(sessionId, source)
+            EngineType.EXO, EngineType.AUTO -> {
+                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+                exoController.play(sessionId, source)
+            }
+            EngineType.WEB -> {
+                webController.load(
+                    sessionId = sessionId,
+                    source = source,
+                    enableStreamSniffing = !keepSniffDisabled,
+                    ignoredUrls = failedSniffedUrls
+                )
+            }
         }
+    }
+
+    private fun handleSniffedStreamTakeover(
+        sessionId: Long,
+        streamUrl: String,
+        headers: Map<String, String>
+    ) {
+        if (sessionId != currentSessionId) return
+        if (currentEngineType != EngineType.WEB) return
+        if (webController.isRawMode || suppressSniffForCurrentSource) return
+
+        val cleanUrl = streamUrl.trim()
+        if (cleanUrl.isEmpty() || failedSniffedUrls.contains(cleanUrl)) return
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+
+        val channel = currentChannel ?: return
+        val originalSource = channel.sources.getOrNull(currentSourceIndex) ?: return
+
+        // Promote session immediately so any lingering WebView callbacks are discarded
+        val nativeSessionId = sessionCounter.incrementAndGet()
+        currentSessionId = nativeSessionId
+        currentEngineType = EngineType.EXO
+        isPlayingSniffedStream = true
+        activeSniffedStreamUrl = cleanUrl
+
+        // Immediately terminate WebView audio/video & clear Exo before handing off
+        silenceAndStopBothEngines()
+
+        val sniffedUa = headers.entries.firstOrNull {
+            it.key.equals("User-Agent", ignoreCase = true)
+        }?.value.orEmpty().ifBlank { originalSource.userAgent }
+
+        val sniffedReferer = headers.entries.firstOrNull {
+            it.key.equals("Referer", ignoreCase = true)
+        }?.value.orEmpty().ifBlank {
+            originalSource.referer.ifBlank { originalSource.url }
+        }
+
+        val nativeSource = originalSource.copy(
+            url = cleanUrl,
+            engine = EngineType.EXO,
+            userAgent = sniffedUa,
+            referer = sniffedReferer
+        )
+
+        listener.onEngineChanged(channel, currentSourceIndex, EngineType.EXO)
+        listener.onLoadingChanged(true)
+        listener.onOsdNotice(OSD_NATIVE_TAKEOVER_NOTICE)
+
+        exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+        exoController.play(nativeSessionId, nativeSource)
     }
 
     private fun handleSessionError(sessionId: Long, reason: String) {
         if (sessionId != currentSessionId) return
         val channel = currentChannel ?: return
 
+        // If native takeover of a sniffed WebView stream fails, fall back cleanly to the webpage
+        if (isPlayingSniffedStream) {
+            if (activeSniffedStreamUrl.isNotBlank()) {
+                failedSniffedUrls.add(activeSniffedStreamUrl)
+            }
+            isPlayingSniffedStream = false
+            activeSniffedStreamUrl = ""
+            startSourceInternal(currentSourceIndex, keepSniffDisabled = true)
+            listener.onOsdNotice(OSD_SNIFF_FALLBACK_NOTICE)
+            return
+        }
+
         val nextIndex = findNextBackupSourceIndex(channel.sources.size)
         if (nextIndex != null) {
             startSourceInternal(nextIndex)
             listener.onOsdNotice("已自动切换至线路 ${nextIndex + 1}")
         } else {
+            silenceAndStopBothEngines()
             listener.onLoadingChanged(false)
             listener.onPlaybackError(channel, reason)
         }
+    }
+
+    private fun silenceAndStopBothEngines() {
+        exoController.setMuted(true)
+        exoController.pause()
+        exoController.hardStop()
+        webController.hardStop()
     }
 
     private fun findNextBackupSourceIndex(totalSources: Int): Int? {
@@ -282,6 +403,14 @@ class DualEngineManager(
         }
     }
 
+    private fun runOnMainImmediate(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post(action)
+        }
+    }
+
     @Suppress("DEPRECATION")
     private fun requestAudioFocus() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -313,5 +442,10 @@ class DualEngineManager(
         } else {
             audioManager.abandonAudioFocus(audioFocusListener)
         }
+    }
+
+    companion object {
+        const val OSD_NATIVE_TAKEOVER_NOTICE = "已转原生高清硬解"
+        const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
     }
 }
