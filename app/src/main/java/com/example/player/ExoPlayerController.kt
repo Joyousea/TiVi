@@ -9,9 +9,11 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -66,6 +68,9 @@ class ExoPlayerController(
     @Volatile
     private var activeReferer: String = ""
 
+    private var activeResolvedUrl: String = ""
+    private var activeMimeType: String? = null
+    private var hasRetriedWithoutMimeType: Boolean = false
     private var bufferingTimeoutRunnable: Runnable? = null
 
     private val playerListener = object : Player.Listener {
@@ -96,9 +101,22 @@ class ExoPlayerController(
         override fun onPlayerError(error: PlaybackException) {
             val session = activeSessionId
             cancelBufferingTimeout()
+
+            // Fallback retry once without explicit MIME type so DefaultExtractorsFactory can probe raw streams (e.g. extensionless TS)
+            if (!hasRetriedWithoutMimeType &&
+                activeMimeType != null &&
+                activeResolvedUrl.isNotBlank() &&
+                shouldFallbackWithoutMimeType(error)
+            ) {
+                hasRetriedWithoutMimeType = true
+                activeMimeType = null
+                callbacks.onLoadingStateChanged(session, true)
+                prepareAndPlay(session, activeResolvedUrl, mimeType = null)
+                return
+            }
+
             callbacks.onLoadingStateChanged(session, false)
-            val detail = error.cause?.localizedMessage ?: error.message ?: error.errorCodeName
-            callbacks.onStreamError(session, "流媒体播放异常: $detail")
+            callbacks.onStreamError(session, formatConciseError(error))
         }
     }
 
@@ -117,34 +135,48 @@ class ExoPlayerController(
             activeUserAgent = source.userAgent.trim().ifBlank { DEFAULT_BROWSER_UA }
             activeReferer = source.referer.trim()
 
+            val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
+            val preferredMimeType = resolvePreferredMimeType(resolvedUrl)
+
+            activeResolvedUrl = resolvedUrl
+            activeMimeType = preferredMimeType
+            hasRetriedWithoutMimeType = false
+
             playerView.visibility = View.VISIBLE
             callbacks.onLoadingStateChanged(sessionId, true)
 
-            val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
-            val headers = HashMap<String, String>()
-            if (activeReferer.isNotBlank()) {
-                headers["Referer"] = activeReferer
-            }
-
-            val dataSourceFactory = OkHttpDataSource.Factory(okHttpClient)
-                .setUserAgent(activeUserAgent)
-                .apply {
-                    if (headers.isNotEmpty()) {
-                        setDefaultRequestProperties(headers)
-                    }
-                }
-
-            val mediaSource = DefaultMediaSourceFactory(appContext)
-                .setDataSourceFactory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(resolvedUrl))
-
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            exoPlayer.setMediaSource(mediaSource)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-            scheduleBufferingTimeout(sessionId)
+            prepareAndPlay(sessionId, resolvedUrl, preferredMimeType)
         }
+    }
+
+    private fun prepareAndPlay(sessionId: Long, resolvedUrl: String, mimeType: String?) {
+        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer)
+        val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUrl)
+        if (!mimeType.isNullOrBlank()) {
+            mediaItemBuilder.setMimeType(mimeType)
+        }
+
+        val mediaSource = DefaultMediaSourceFactory(appContext)
+            .setDataSourceFactory(dataSourceFactory)
+            .createMediaSource(mediaItemBuilder.build())
+
+        exoPlayer.stop()
+        exoPlayer.clearMediaItems()
+        exoPlayer.setMediaSource(mediaSource)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+        scheduleBufferingTimeout(sessionId)
+    }
+
+    private fun buildDataSourceFactory(userAgent: String, referer: String): OkHttpDataSource.Factory {
+        val headers = HashMap<String, String>()
+        headers["Accept"] = DEFAULT_ACCEPT_HEADER
+        if (referer.isNotBlank()) {
+            headers["Referer"] = referer
+        }
+        return OkHttpDataSource.Factory(okHttpClient)
+            .setUserAgent(userAgent.ifBlank { DEFAULT_BROWSER_UA })
+            .setDefaultRequestProperties(headers)
     }
 
     fun setVolume(volume: Float) {
@@ -174,6 +206,9 @@ class ExoPlayerController(
     fun hardStop() {
         mainHandler.post {
             cancelBufferingTimeout()
+            activeResolvedUrl = ""
+            activeMimeType = null
+            hasRetriedWithoutMimeType = false
             exoPlayer.playWhenReady = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -195,7 +230,7 @@ class ExoPlayerController(
         val runnable = Runnable {
             if (sessionId == activeSessionId && exoPlayer.playbackState == Player.STATE_BUFFERING) {
                 callbacks.onLoadingStateChanged(sessionId, false)
-                callbacks.onStreamError(sessionId, "流媒体缓冲超时 (8s)")
+                callbacks.onStreamError(sessionId, "缓冲超时 (8s)")
             }
         }
         bufferingTimeoutRunnable = runnable
@@ -229,10 +264,15 @@ class ExoPlayerController(
                 .url(resolvedUrl)
 
             val existingUa = original.header("User-Agent").orEmpty()
-            if (existingUa.isBlank() || existingUa.contains("ExoPlayer", ignoreCase = true) ||
+            if (existingUa.isBlank() ||
+                existingUa.contains("ExoPlayer", ignoreCase = true) ||
                 existingUa.contains("AndroidXMedia3", ignoreCase = true)
             ) {
                 requestBuilder.header("User-Agent", browserUa)
+            }
+
+            if (original.header("Accept").isNullOrBlank()) {
+                requestBuilder.header("Accept", DEFAULT_ACCEPT_HEADER)
             }
 
             if (activeReferer.isNotBlank() && original.header("Referer").isNullOrBlank()) {
@@ -258,6 +298,8 @@ class ExoPlayerController(
         private const val PREFS_NAME = "tiviauto_player_prefs"
         private const val KEY_DEVICE_UUID = "persistent_device_uuid"
         private const val BUFFERING_TIMEOUT_MS = 8_000L
+        private const val DEFAULT_ACCEPT_HEADER = "*/*"
+        private const val MAX_ERROR_MESSAGE_LENGTH = 36
 
         const val DEFAULT_BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -269,6 +311,82 @@ class ExoPlayerController(
             val generated = UUID.randomUUID().toString()
             prefs.edit().putString(KEY_DEVICE_UUID, generated).apply()
             return generated
+        }
+
+        fun resolvePreferredMimeType(rawUrl: String): String? {
+            val normalized = rawUrl.trim()
+            if (normalized.isEmpty()) return null
+
+            val withoutFragment = normalized.substringBefore('#')
+            val withoutQuery = withoutFragment.substringBefore('?')
+            val schemeIndex = withoutQuery.indexOf("://")
+            val path = if (schemeIndex >= 0) {
+                val afterScheme = withoutQuery.substring(schemeIndex + 3)
+                val slashIndex = afterScheme.indexOf('/')
+                if (slashIndex >= 0) afterScheme.substring(slashIndex) else ""
+            } else {
+                withoutQuery
+            }.lowercase()
+
+            if (withoutFragment.lowercase().contains("m3u8")) {
+                return MimeTypes.APPLICATION_M3U8
+            }
+
+            val isExplicitSingleFile = path.endsWith(".mp4") ||
+                path.endsWith(".mkv") ||
+                path.endsWith(".ts") ||
+                path.endsWith(".flv")
+            if (isExplicitSingleFile) {
+                return null
+            }
+
+            if (path.endsWith(".mpd")) {
+                return MimeTypes.APPLICATION_MPD
+            }
+
+            return MimeTypes.APPLICATION_M3U8
+        }
+
+        fun shouldFallbackWithoutMimeType(error: PlaybackException): Boolean {
+            val causeName = error.cause?.javaClass?.simpleName.orEmpty()
+            return when (error.errorCode) {
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
+                else -> causeName.contains("Parser", ignoreCase = true) ||
+                    causeName.contains("UnrecognizedInputFormat", ignoreCase = true)
+            }
+        }
+
+        fun formatConciseError(error: PlaybackException): String {
+            val cause = error.cause
+            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                return "HTTP ${cause.responseCode} 访问失败"
+            }
+            return when (error.errorCode) {
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "网络连接超时"
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "流地址不存在"
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "源站响应异常"
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "HLS 列表解析失败"
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> "无法识别流格式"
+                else -> {
+                    val raw = (cause?.localizedMessage ?: error.message ?: error.errorCodeName)
+                        .lineSequence()
+                        .firstOrNull()
+                        .orEmpty()
+                        .trim()
+                    if (raw.length > MAX_ERROR_MESSAGE_LENGTH) {
+                        raw.take(MAX_ERROR_MESSAGE_LENGTH - 1) + "…"
+                    } else {
+                        raw.ifBlank { "播放异常" }
+                    }
+                }
+            }
         }
 
         fun resolveDynamicMacros(

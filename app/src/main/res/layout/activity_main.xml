@@ -65,6 +65,10 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="1"
+                android:maxWidth="420dp"
                 android:textColor="@color/tivi_text_secondary"
                 android:textSize="14sp" />
 
@@ -228,13 +232,13 @@
         <!-- Bottom-Left TiviMate OSD Info Bar -->
         <LinearLayout
             android:id="@+id/osdContainer"
-            android:layout_width="wrap_content"
+            android:layout_width="420dp"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:background="@drawable/bg_osd_card"
+            android:clipChildren="true"
+            android:clipToPadding="true"
             android:gravity="center_vertical"
-            android:maxWidth="540dp"
-            android:minWidth="320dp"
             android:orientation="horizontal"
             android:paddingHorizontal="16dp"
             android:paddingVertical="12dp"
@@ -245,6 +249,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:fontFamily="monospace"
+                android:maxLines="1"
+                android:minWidth="52dp"
                 android:text="001"
                 android:textColor="@color/tivi_accent_cyan"
                 android:textSize="26sp"
@@ -271,7 +277,7 @@
 
                 <TextView
                     android:id="@+id/tvOsdChannelName"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
@@ -280,7 +286,7 @@
                     android:textStyle="bold" />
 
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="3dp"
                     android:gravity="center_vertical"
@@ -288,8 +294,11 @@
 
                     <TextView
                         android:id="@+id/tvOsdGroup"
-                        android:layout_width="wrap_content"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:ellipsize="end"
+                        android:maxLines="1"
                         android:textColor="@color/tivi_text_secondary"
                         android:textSize="12sp" />
 
@@ -299,6 +308,7 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="8dp"
                         android:background="@drawable/bg_logo_badge"
+                        android:maxLines="1"
                         android:paddingHorizontal="8dp"
                         android:paddingVertical="2dp"
                         android:textColor="@color/tivi_accent_cyan"
@@ -308,9 +318,11 @@
 
                 <TextView
                     android:id="@+id/tvOsdNotice"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
                     android:textColor="#FFFFB84D"
                     android:textSize="12sp"
                     android:visibility="gone" />

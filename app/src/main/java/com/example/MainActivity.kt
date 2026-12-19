@@ -142,8 +142,8 @@ class MainActivity : AppCompatActivity() {
 
         override fun onPlaybackError(channel: Channel, reason: String) {
             binding.curtainSpinner.visibility = View.GONE
-            binding.tvCurtainSourceInfo.text = "播放失败：$reason"
-            mainHandler.postDelayed({ fadeOutLoadingCurtain() }, 1800L)
+            fadeOutLoadingCurtain()
+            val concise = reason.lineSequence().firstOrNull().orEmpty().trim().take(28).ifBlank { "线路异常" }
             val globalIdx = allChannels.indexOfFirst { it.id == channel.id }
                 .takeIf { it >= 0 } ?: currentChannelIndex
             showOsd(
@@ -151,7 +151,7 @@ class MainActivity : AppCompatActivity() {
                 globalIndex = globalIdx,
                 sourceIndex = dualEngine.getCurrentSourceIndex(),
                 engineType = dualEngine.getCurrentEngineType(),
-                notice = "线路全部异常：$reason"
+                notice = concise
             )
         }
     }

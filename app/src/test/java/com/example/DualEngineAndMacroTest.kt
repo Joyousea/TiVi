@@ -42,6 +42,61 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `resolvePreferredMimeType forces HLS for extensionless and m3u8 urls`() {
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            ExoPlayerController.resolvePreferredMimeType("https://indevs.in")
+        )
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            ExoPlayerController.resolvePreferredMimeType("https://indevs.in/tvbxh/")
+        )
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/play?type=m3u8&id=1")
+        )
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_M3U8,
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/live/index.m3u8?file=clip.mp4")
+        )
+        assertEquals(
+            androidx.media3.common.MimeTypes.APPLICATION_MPD,
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/live/manifest.mpd")
+        )
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/vod/movie.mp4?token=abc")
+        )
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/vod/movie.mkv")
+        )
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/live/channel.ts")
+        )
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/live/channel.flv")
+        )
+    }
+
+    @Test
+    fun `shouldFallbackWithoutMimeType and formatConciseError handle Media3 parse errors`() {
+        val manifestError = androidx.media3.common.PlaybackException(
+            "Input does not start with the #EXTM3U header.",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        )
+        assertTrue(ExoPlayerController.shouldFallbackWithoutMimeType(manifestError))
+        assertEquals("HLS 列表解析失败", ExoPlayerController.formatConciseError(manifestError))
+
+        val httpError = androidx.media3.common.PlaybackException(
+            "Bad HTTP status",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+        assertFalse(ExoPlayerController.shouldFallbackWithoutMimeType(httpError))
+        assertEquals("源站响应异常", ExoPlayerController.formatConciseError(httpError))
+    }
+
+    @Test
     fun `dualEngineManager ignores stale session errors and fails over on active session`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val playerView = PlayerView(context)
