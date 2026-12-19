@@ -13,21 +13,25 @@ jobs:
       - name: 1. 检出仓库代码
         uses: actions/checkout@v4
 
-      - name: 2. 配置 JDK 21 环境 (AGP 9+ 要求)
+      - name: 2. 配置 JDK 21 环境
         uses: actions/setup-java@v4
         with:
           java-version: '21'
           distribution: 'temurin'
 
-      - name: 3. 初始化 Gradle 9.3.1 环境并缓存
+      - name: 3. 生成调试签名文件 (debug.keystore)
+        run: |
+          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: 4. 初始化 Gradle 9.3.1 环境并缓存
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      - name: 4. 编译生成 Debug APK
+      - name: 5. 编译生成 Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: 5. 上传 APK 构建产物
+      - name: 6. 上传 APK 构建产物
         uses: actions/upload-artifact@v4
         with:
           name: TiviAuto-Pro-Debug-APK
