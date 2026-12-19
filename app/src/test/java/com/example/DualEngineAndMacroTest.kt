@@ -98,6 +98,62 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `http 403 retry helpers derive origin, build distinct candidates, and format 403 404 clearly`() {
+        val dataSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri(android.net.Uri.parse("https://cdn3.indevs.in/stream/live/tvbxh/"))
+            .build()
+        val cause403 = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            403, "Forbidden", null, emptyMap(), dataSpec, ByteArray(0)
+        )
+        val cause404 = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            404, "Not Found", null, emptyMap(), dataSpec, ByteArray(0)
+        )
+        val cause502 = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            502, "Bad Gateway", null, emptyMap(), dataSpec, ByteArray(0)
+        )
+        val err403 = androidx.media3.common.PlaybackException(
+            "Source error", cause403, androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+        val err404 = androidx.media3.common.PlaybackException(
+            "Source error", cause404, androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+        val err502 = androidx.media3.common.PlaybackException(
+            "Source error", cause502, androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+
+        assertTrue(ExoPlayerController.isHttp403Error(err403))
+        assertFalse(ExoPlayerController.isHttp403Error(err404))
+        assertEquals("源站拒绝访问 (403)", ExoPlayerController.formatConciseError(err403))
+        assertEquals("流地址失效 (404)", ExoPlayerController.formatConciseError(err404))
+        assertEquals("HTTP 502 访问失败", ExoPlayerController.formatConciseError(err502))
+
+        assertEquals(
+            "https://cdn3.indevs.in",
+            ExoPlayerController.deriveOriginFromUrl("https://cdn3.indevs.in/stream/live/tvbxh/")
+        )
+        assertEquals(
+            "http://example.com:8080",
+            ExoPlayerController.deriveOriginFromUrl("http://example.com:8080/live.m3u8")
+        )
+        org.junit.Assert.assertNull(ExoPlayerController.deriveOriginFromUrl("not a url"))
+
+        val initial = ExoPlayerController.Companion.RequestHeaders(
+            userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
+            referer = "",
+            origin = ""
+        )
+        val candidates = ExoPlayerController.buildForbiddenRetryCandidates(
+            "https://cdn3.indevs.in/stream/live/tvbxh/",
+            initial
+        )
+        assertEquals(2, candidates.size)
+        assertEquals("https://cdn3.indevs.in/", candidates[0].referer)
+        assertEquals("https://cdn3.indevs.in", candidates[0].origin)
+        assertEquals(ExoPlayerController.FALLBACK_PLAYER_UA, candidates[1].userAgent)
+        assertEquals("", candidates[1].referer)
+    }
+
+    @Test
     fun `isSniffableStreamUrl accepts live streams and rejects ads segments and static files`() {
         assertTrue(WebViewController.isSniffableStreamUrl("https://live.cdn.cctv.com/cctv1/index.m3u8"))
         assertTrue(WebViewController.isSniffableStreamUrl("https://hls.jstv.com/live/jsws.m3u8?token=abc"))

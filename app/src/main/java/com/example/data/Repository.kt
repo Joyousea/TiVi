@@ -12,9 +12,12 @@ import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,16 +27,18 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class Repository private constructor(private val appContext: Context) {
 
     private val mutex = Mutex()
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
 
+    // Fast-fail OkHttpClient dedicated to subscription probing & mirror fallback (3s connect / 6s read)
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(PROBE_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(PROBE_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .writeTimeout(PROBE_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -60,7 +65,7 @@ class Repository private constructor(private val appContext: Context) {
         mutex.withLock {
             if (initialized) return
             withContext(Dispatchers.IO) {
-                loadOrSeedInternal()
+                loadOrSeedInternalLocked()
             }
             initialized = true
         }
@@ -120,12 +125,13 @@ class Repository private constructor(private val appContext: Context) {
             }.filter { it.url.isNotBlank() }.toMutableList()
             if (normalizedSources.isEmpty()) return
 
+            val dedupedSources = deduplicateSourcesByUrl(normalizedSources)
             val targetId = channel.id.ifBlank { "custom_${UUID.randomUUID().toString().take(8)}" }
             val normalized = channel.copy(
                 id = targetId,
                 name = channel.name.trim().ifBlank { "未命名频道" },
                 group = channel.group.trim().ifBlank { DEFAULT_WEB_GROUP },
-                sources = normalizedSources,
+                sources = dedupedSources,
                 sourceType = SourceType.CUSTOM
             )
 
@@ -133,15 +139,18 @@ class Repository private constructor(private val appContext: Context) {
             if (existingIdx >= 0) {
                 channelsCache[existingIdx] = normalized
             } else {
+                val normalizedKey = normalizeChannelMatchKey(normalized.name)
                 val sameNameCustomIdx = channelsCache.indexOfFirst {
-                    it.sourceType == SourceType.CUSTOM && it.name.equals(normalized.name, ignoreCase = false)
+                    it.sourceType == SourceType.CUSTOM &&
+                        normalizeChannelMatchKey(it.name) == normalizedKey
                 }
                 if (sameNameCustomIdx >= 0) {
                     val existing = channelsCache[sameNameCustomIdx]
                     val mergedSources = existing.sources.map { it.copy() }.toMutableList()
                     for (src in normalized.sources) {
-                        if (mergedSources.none { it.url == src.url && it.engine == src.engine }) {
-                            mergedSources.add(src.copy(label = "线路${mergedSources.size + 1}"))
+                        val trimmedUrl = src.url.trim()
+                        if (mergedSources.none { it.url.trim() == trimmedUrl }) {
+                            mergedSources.add(src.copy(url = trimmedUrl, label = "线路${mergedSources.size + 1}"))
                         }
                     }
                     channelsCache[sameNameCustomIdx] = existing.copy(
@@ -284,15 +293,19 @@ class Repository private constructor(private val appContext: Context) {
                 }
             }
             for (incoming in parsed) {
+                val incomingKey = normalizeChannelMatchKey(incoming.name)
                 val existingIdx = channelsCache.indexOfFirst {
-                    it.sourceType == SourceType.CUSTOM && it.name == incoming.name
+                    it.sourceType == SourceType.CUSTOM &&
+                        it.sources.all { src -> src.engine == EngineType.WEB } &&
+                        normalizeChannelMatchKey(it.name) == incomingKey
                 }
                 if (existingIdx >= 0) {
                     val existing = channelsCache[existingIdx]
                     val merged = existing.sources.map { it.copy() }.toMutableList()
                     for (src in incoming.sources) {
-                        if (merged.none { it.url == src.url && it.engine == src.engine }) {
-                            merged.add(src.copy(label = "线路${merged.size + 1}"))
+                        val trimmedUrl = src.url.trim()
+                        if (merged.none { it.url.trim() == trimmedUrl }) {
+                            merged.add(src.copy(url = trimmedUrl, label = "线路${merged.size + 1}"))
                         }
                     }
                     channelsCache[existingIdx] = existing.copy(sources = merged)
@@ -341,34 +354,24 @@ class Repository private constructor(private val appContext: Context) {
             )
         }
 
-        var syncedCount = 0
-        val fetchedPayloads = mutableListOf<String>()
-        var lastError: String? = null
-
-        withContext(Dispatchers.IO) {
-            for (url in urls) {
-                try {
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", DEFAULT_FETCH_USER_AGENT)
-                        .get()
-                        .build()
-                    httpClient.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val body = response.body?.string().orEmpty()
-                            if (body.isNotBlank()) {
-                                fetchedPayloads.add(body)
-                                syncedCount++
-                            } else {
-                                lastError = "订阅内容为空: $url"
-                            }
-                        } else {
-                            lastError = "HTTP ${response.code}: $url"
-                        }
+        val preferredMirror = AtomicReference<String?>(null)
+        val fetchResults = withContext(Dispatchers.IO) {
+            supervisorScope {
+                urls.map { url ->
+                    async {
+                        runCatching { fetchSubscriptionWithMirrorFallback(url, preferredMirror) }
                     }
-                } catch (e: Exception) {
-                    lastError = e.message ?: "订阅拉取失败: $url"
-                }
+                }.awaitAll()
+            }
+        }
+
+        val fetchedPayloads = mutableListOf<Pair<String, String>>()
+        var lastError: String? = null
+        for (result in fetchResults) {
+            result.onSuccess { fetched ->
+                fetchedPayloads.add(fetched.sourceUrl to fetched.content)
+            }.onFailure { err ->
+                lastError = err.message ?: "订阅拉取失败"
             }
         }
 
@@ -383,12 +386,15 @@ class Repository private constructor(private val appContext: Context) {
             )
         }
 
-        val aggregatedSubChannels = parseMultipleM3u(fetchedPayloads, SourceType.SUBSCRIPTION)
+        val aggregatedSubChannels = parseMultipleM3uWithOrigins(
+            payloads = fetchedPayloads,
+            sourceType = SourceType.SUBSCRIPTION
+        )
         if (aggregatedSubChannels.isEmpty()) {
             val total = mutex.withLock { channelsCache.size }
             return SyncResult(
                 success = false,
-                syncedSubscriptions = syncedCount,
+                syncedSubscriptions = fetchedPayloads.size,
                 subscriptionChannelCount = 0,
                 totalChannelCount = total,
                 errorMessage = "未解析到有效频道条目"
@@ -399,9 +405,10 @@ class Repository private constructor(private val appContext: Context) {
             val preservedHeaders = HashMap<String, Pair<String, String>>()
             for (existing in channelsCache) {
                 if (existing.sourceType == SourceType.SUBSCRIPTION) {
+                    val key = normalizeChannelMatchKey(existing.name)
                     for (src in existing.sources) {
                         if (src.userAgent.isNotBlank() || src.referer.isNotBlank()) {
-                            preservedHeaders["${existing.name}|${src.url}"] =
+                            preservedHeaders["$key|${src.url.trim()}"] =
                                 src.userAgent to src.referer
                         }
                     }
@@ -409,8 +416,9 @@ class Repository private constructor(private val appContext: Context) {
             }
 
             val updatedSubChannels = aggregatedSubChannels.map { channel ->
+                val key = normalizeChannelMatchKey(channel.name)
                 val mergedSources = channel.sources.map { src ->
-                    val saved = preservedHeaders["${channel.name}|${src.url}"]
+                    val saved = preservedHeaders["$key|${src.url.trim()}"]
                     if (saved != null) {
                         src.copy(
                             userAgent = saved.first.ifBlank { src.userAgent },
@@ -420,23 +428,23 @@ class Repository private constructor(private val appContext: Context) {
                         src
                     }
                 }.toMutableList()
-                channel.copy(sources = mergedSources)
+                channel.copy(sources = deduplicateSourcesByUrl(mergedSources))
             }
 
             val preservedCustomChannels = channelsCache
                 .filter { it.sourceType == SourceType.CUSTOM }
                 .map { it.deepCopy() }
 
+            val sortedUnified = sortChannelsByGroupPriority(updatedSubChannels + preservedCustomChannels)
             channelsCache.clear()
-            channelsCache.addAll(updatedSubChannels)
-            channelsCache.addAll(preservedCustomChannels)
+            channelsCache.addAll(sortedUnified)
 
             withContext(Dispatchers.IO) { persistChannelsLocked() }
             emitChannelsLocked()
 
             SyncResult(
                 success = true,
-                syncedSubscriptions = syncedCount,
+                syncedSubscriptions = fetchedPayloads.size,
                 subscriptionChannelCount = updatedSubChannels.size,
                 totalChannelCount = channelsCache.size,
                 errorMessage = lastError
@@ -452,7 +460,7 @@ class Repository private constructor(private val appContext: Context) {
                 configFile.delete()
                 channelsCache.clear()
                 scriptsCache.clear()
-                loadOrSeedInternal()
+                loadOrSeedInternalLocked()
             }
             initialized = true
         }
@@ -464,8 +472,93 @@ class Repository private constructor(private val appContext: Context) {
         }
     }
 
-    private fun loadOrSeedInternal() {
-        // 1. Seed & emit user scripts BEFORE channels so WebView hijacking scripts are ready on first frame
+    private fun fetchSubscriptionWithMirrorFallback(
+        rawUrl: String,
+        preferredMirror: AtomicReference<String?>
+    ): FetchedSubscription {
+        val cleanUrl = cleanStreamUrl(rawUrl)
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) &&
+            !cleanUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            throw IllegalArgumentException("无效订阅协议: $cleanUrl")
+        }
+
+        val candidates = buildAttemptCandidates(cleanUrl, preferredMirror.get())
+        var lastException: Exception? = null
+
+        for (candidate in candidates) {
+            try {
+                val request = Request.Builder()
+                    .url(candidate.requestUrl)
+                    .header("User-Agent", DEFAULT_FETCH_USER_AGENT)
+                    .header("Accept", "*/*")
+                    .get()
+                    .build()
+
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        lastException = IllegalStateException("HTTP ${response.code}: ${candidate.label}")
+                        return@use
+                    }
+                    val body = response.body?.string().orEmpty()
+                    if (!body.contains(M3U_MAGIC_HEADER, ignoreCase = true)) {
+                        lastException = IllegalStateException("响应非有效 #EXTM3U: ${candidate.label}")
+                        return@use
+                    }
+                    if (candidate.mirrorHost != null) {
+                        preferredMirror.set(candidate.mirrorHost)
+                    }
+                    return FetchedSubscription(sourceUrl = cleanUrl, content = body)
+                }
+            } catch (e: Exception) {
+                lastException = e
+            }
+        }
+
+        throw lastException ?: IllegalStateException("订阅拉取失败: $cleanUrl")
+    }
+
+    private fun buildAttemptCandidates(
+        cleanTargetUrl: String,
+        preferredMirrorHost: String?
+    ): List<FetchCandidate> {
+        if (!isGitHubRawUrl(cleanTargetUrl)) {
+            return listOf(FetchCandidate(requestUrl = cleanTargetUrl, mirrorHost = null, label = "direct"))
+        }
+
+        val candidates = mutableListOf<FetchCandidate>()
+        if (!preferredMirrorHost.isNullOrBlank()) {
+            candidates.add(
+                FetchCandidate(
+                    requestUrl = buildMirrorUrl(preferredMirrorHost, cleanTargetUrl),
+                    mirrorHost = preferredMirrorHost,
+                    label = preferredMirrorHost
+                )
+            )
+        }
+
+        candidates.add(FetchCandidate(requestUrl = cleanTargetUrl, mirrorHost = null, label = "direct"))
+
+        for (mirrorHost in GITHUB_MIRROR_HOSTS) {
+            if (mirrorHost != preferredMirrorHost) {
+                candidates.add(
+                    FetchCandidate(
+                        requestUrl = buildMirrorUrl(mirrorHost, cleanTargetUrl),
+                        mirrorHost = mirrorHost,
+                        label = mirrorHost
+                    )
+                )
+            }
+        }
+        return candidates
+    }
+
+    private fun loadOrSeedInternalLocked() {
+        val defaultScripts = loadDefaultScriptsFromAssets()
+        val defaultWebChannels = loadDefaultWebChannelsFromAssets()
+
+        // 1. Load & incrementally migrate user scripts BEFORE channels so WebView scripts are ready on first frame
+        var scriptsDirty = false
         val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { raw: UserScript ->
             raw.copy(
                 id = raw.id.ifBlank { "script_${UUID.randomUUID().toString().take(8)}" },
@@ -478,52 +571,132 @@ class Repository private constructor(private val appContext: Context) {
         scriptsCache.clear()
         if (loadedScripts != null && scriptsFile.exists()) {
             scriptsCache.addAll(loadedScripts)
+            val existingIds = scriptsCache.mapTo(HashSet()) { it.id }
+            for (builtin in defaultScripts) {
+                if (existingIds.add(builtin.id)) {
+                    scriptsCache.add(builtin.copy())
+                    scriptsDirty = true
+                }
+            }
         } else {
-            scriptsCache.addAll(loadDefaultScriptsFromAssets())
+            scriptsCache.addAll(defaultScripts)
+            scriptsDirty = true
+        }
+        if (scriptsDirty) {
             persistScriptsLocked()
         }
         emitScriptsLocked()
 
-        // 2. Load cached channels or rebuild unified M3U + TVAuto official web channels from assets
+        // 2. Load & incrementally migrate channels (preserving strict EXO / WEB engine isolation)
+        var channelsDirty = false
         val loadedChannels = readJsonList(channelsFile, CHANNEL_LIST_TYPE) { raw: Channel ->
             raw.copy(
                 id = raw.id.ifBlank { deterministicChannelId(raw.sourceType, raw.name) },
                 name = raw.name.ifBlank { "未命名频道" },
                 group = raw.group.ifBlank { DEFAULT_STREAM_GROUP },
-                sources = raw.sources.orEmpty().mapIndexed { idx, src ->
-                    src.copy(
-                        url = cleanStreamUrl(src.url),
-                        label = src.label.ifBlank { "线路${idx + 1}" }
-                    )
-                }.filter { it.url.isNotBlank() }.toMutableList()
+                sources = deduplicateSourcesByUrl(
+                    raw.sources.orEmpty().mapIndexed { idx, src ->
+                        src.copy(
+                            url = cleanStreamUrl(src.url),
+                            label = src.label.ifBlank { "线路${idx + 1}" }
+                        )
+                    }.filter { it.url.isNotBlank() }
+                )
             )
         }
 
+        channelsCache.clear()
         if (loadedChannels != null && channelsFile.exists()) {
-            channelsCache.clear()
             channelsCache.addAll(loadedChannels.filter { it.sources.isNotEmpty() })
+            val mergedWebDelta = mergeMissingOfficialWebChannelsLocked(defaultWebChannels)
+            if (mergedWebDelta) {
+                channelsDirty = true
+            }
         } else {
-            val seededChannels = buildDefaultChannelsFromAssets()
+            channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWebChannels))
+            channelsDirty = true
+        }
+
+        val sortedChannels = sortChannelsByGroupPriority(channelsCache)
+        if (sortedChannels != channelsCache) {
+            val orderChanged = sortedChannels.map { it.id } != channelsCache.map { it.id }
             channelsCache.clear()
-            channelsCache.addAll(seededChannels)
+            channelsCache.addAll(sortedChannels)
+            if (orderChanged) {
+                channelsDirty = true
+            }
+        }
+
+        if (channelsDirty) {
             persistChannelsLocked()
         }
 
-        // 3. Load or seed app config
+        // 3. Load & incrementally migrate app config subscriptions
+        var configDirty = false
         val loadedConfig = readJsonObject(configFile, AppConfig::class.java)
         configCache = if (loadedConfig != null && configFile.exists()) {
-            loadedConfig.copy(
-                subscriptions = loadedConfig.subscriptions.ifEmpty { listOf(DEFAULT_SUBSCRIPTION_URL) }
-            )
-        } else {
-            defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty()).also {
-                configCache = it
-                persistConfigLocked()
+            val existingSubs = loadedConfig.subscriptions
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            val mergedSubs = LinkedHashSet<String>(existingSubs)
+            val beforeSize = mergedSubs.size
+            for (defaultSub in DEFAULT_SUBSCRIPTIONS) {
+                mergedSubs.add(defaultSub)
             }
+            if (mergedSubs.size != beforeSize || existingSubs.size != loadedConfig.subscriptions.size) {
+                configDirty = true
+            }
+            loadedConfig.copy(subscriptions = mergedSubs.toList())
+        } else {
+            configDirty = true
+            defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty())
+        }
+
+        if (configDirty) {
+            persistConfigLocked()
         }
 
         emitChannelsLocked()
         emitConfigLocked()
+    }
+
+    private fun mergeMissingOfficialWebChannelsLocked(defaultWebChannels: List<Channel>): Boolean {
+        if (defaultWebChannels.isEmpty()) return false
+        var changed = false
+
+        val existingWebIndexByKey = HashMap<String, Int>()
+        for (idx in channelsCache.indices) {
+            val ch = channelsCache[idx]
+            if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.WEB }) {
+                existingWebIndexByKey[normalizeChannelMatchKey(ch.name)] = idx
+            }
+        }
+
+        for (incoming in defaultWebChannels) {
+            val key = normalizeChannelMatchKey(incoming.name)
+            val existingIdx = existingWebIndexByKey[key]
+            if (existingIdx == null) {
+                channelsCache.add(incoming.deepCopy())
+                existingWebIndexByKey[key] = channelsCache.lastIndex
+                changed = true
+            } else {
+                val existing = channelsCache[existingIdx]
+                val mergedSources = existing.sources.map { it.copy() }.toMutableList()
+                var sourceAdded = false
+                for (src in incoming.sources) {
+                    val trimmedUrl = src.url.trim()
+                    if (trimmedUrl.isNotBlank() && mergedSources.none { it.url.trim() == trimmedUrl }) {
+                        mergedSources.add(src.copy(url = trimmedUrl, label = "线路${mergedSources.size + 1}"))
+                        sourceAdded = true
+                    }
+                }
+                if (sourceAdded) {
+                    channelsCache[existingIdx] = existing.copy(sources = mergedSources)
+                    changed = true
+                }
+            }
+        }
+        return changed
     }
 
     private fun loadDefaultScriptsFromAssets(): List<UserScript> {
@@ -548,15 +721,8 @@ class Repository private constructor(private val appContext: Context) {
         }.getOrDefault(emptyList())
     }
 
-    private fun buildDefaultChannelsFromAssets(): List<Channel> {
-        val m3uChannels = runCatching {
-            val m3uText = appContext.assets.open(DEFAULT_M3U_ASSET)
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
-            parseM3u(m3uText, SourceType.SUBSCRIPTION)
-        }.getOrDefault(emptyList())
-
-        val webChannels = runCatching {
+    private fun loadDefaultWebChannelsFromAssets(): List<Channel> {
+        return runCatching {
             val tvAutoText = appContext.assets.open(DEFAULT_TVAUTO_ASSET)
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
@@ -566,35 +732,45 @@ class Repository private constructor(private val appContext: Context) {
                 sourceType = SourceType.CUSTOM
             )
         }.getOrDefault(emptyList())
+    }
+
+    private fun buildDefaultChannelsFromAssets(defaultWebChannels: List<Channel>): List<Channel> {
+        val m3uChannels = runCatching {
+            val m3uText = appContext.assets.open(DEFAULT_M3U_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            parseM3u(m3uText, SourceType.SUBSCRIPTION)
+        }.getOrDefault(emptyList())
 
         // Keep EXO stream channels and WEB official channels strictly isolated (no cross-engine merge)
         val isolatedStreamChannels = deduplicateWithinEngine(m3uChannels)
-        val isolatedWebChannels = deduplicateWithinEngine(webChannels)
+        val isolatedWebChannels = deduplicateWithinEngine(defaultWebChannels)
 
-        return isolatedStreamChannels + isolatedWebChannels
+        return sortChannelsByGroupPriority(isolatedStreamChannels + isolatedWebChannels)
     }
 
     private fun deduplicateWithinEngine(channels: List<Channel>): List<Channel> {
         val result = LinkedHashMap<String, Channel>()
         for (channel in channels) {
-            val key = channel.name.trim()
+            val key = normalizeChannelMatchKey(channel.name)
             val existing = result[key]
             if (existing != null) {
                 for (src in channel.sources) {
-                    val exists = existing.sources.any { it.url == src.url && it.engine == src.engine }
-                    if (!exists) {
-                        existing.sources.add(src.copy(label = "线路${existing.sources.size + 1}"))
+                    val trimmedUrl = src.url.trim()
+                    val exists = existing.sources.any { it.url.trim() == trimmedUrl }
+                    if (!exists && trimmedUrl.isNotBlank()) {
+                        existing.sources.add(src.copy(url = trimmedUrl, label = "线路${existing.sources.size + 1}"))
                     }
                 }
             } else {
-                result[key] = channel.deepCopy()
+                result[key] = channel.deepCopy().copy(sources = deduplicateSourcesByUrl(channel.sources))
             }
         }
         return result.values.toList()
     }
 
     private fun defaultAppConfig(lastChannelId: String = ""): AppConfig = AppConfig(
-        subscriptions = listOf(DEFAULT_SUBSCRIPTION_URL),
+        subscriptions = DEFAULT_SUBSCRIPTIONS.toList(),
         autoRefreshMinutes = 0,
         lastChannelId = lastChannelId
     )
@@ -661,6 +837,17 @@ class Repository private constructor(private val appContext: Context) {
         }.getOrNull()
     }
 
+    private data class FetchCandidate(
+        val requestUrl: String,
+        val mirrorHost: String?,
+        val label: String
+    )
+
+    private data class FetchedSubscription(
+        val sourceUrl: String,
+        val content: String
+    )
+
     private data class DefaultScriptDto(
         val id: String? = null,
         val name: String? = null,
@@ -673,11 +860,41 @@ class Repository private constructor(private val appContext: Context) {
         const val DEFAULT_M3U_ASSET = "default.m3u"
         const val DEFAULT_TVAUTO_ASSET = "tvauto_default.txt"
         const val DEFAULT_SCRIPTS_ASSET = "default_scripts.json"
+
+        private const val RAW_GITHUB_PREFIX = "raw."
+        private const val RAW_GITHUB_DOMAIN = "githubusercontent.com"
+        private const val RAW_GITHUB_BASE = "https://$RAW_GITHUB_PREFIX$RAW_GITHUB_DOMAIN"
+
         const val DEFAULT_SUBSCRIPTION_URL =
-            "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u"
+            "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/GNTV.m3u"
+
+        val DEFAULT_SUBSCRIPTIONS: List<String> = listOf(
+            "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/GNTV.m3u",
+            "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/APTV.m3u",
+            "$RAW_GITHUB_BASE/iptv-org/iptv/master/streams/tw.m3u",
+            "$RAW_GITHUB_BASE/iptv-org/iptv/master/streams/hk.m3u"
+        )
+
+        private const val MIRROR_PREFIX_3 = "mirror."
+        private const val MIRROR_DOMAIN_3 = "ghproxy.com"
+
+        val GITHUB_MIRROR_HOSTS: List<String> = listOf(
+            "gh-proxy.com",
+            "ghproxy.net",
+            "$MIRROR_PREFIX_3$MIRROR_DOMAIN_3"
+        )
+
+        const val GROUP_HK_TW = "港台频道"
+        const val GROUP_TAIWAN = "台湾频道"
+        const val OFFICIAL_WEB_GROUP = "官方网页"
+        const val GROUP_LOCAL = "地方频道"
+        const val GROUP_INTERNATIONAL = "国际频道"
         const val DEFAULT_STREAM_GROUP = "默认频道"
         const val DEFAULT_WEB_GROUP = "网页直播"
-        const val OFFICIAL_WEB_GROUP = "官方网页"
+
+        private const val PROBE_CONNECT_TIMEOUT_SEC = 3L
+        private const val PROBE_READ_TIMEOUT_SEC = 6L
+        private const val M3U_MAGIC_HEADER = "#EXTM3U"
 
         private const val CHANNELS_FILE_NAME = "channels.json"
         private const val SCRIPTS_FILE_NAME = "scripts.json"
@@ -686,6 +903,7 @@ class Repository private constructor(private val appContext: Context) {
 
         private val EXTINF_ATTR_REGEX = Regex("""([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"""")
         private val TVAUTO_PAIR_REGEX = Regex(""""((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*;?""")
+        private val CHANNEL_KEY_STRIP_REGEX = Regex("""[\s\-_—–]+""")
 
         private val CHANNEL_LIST_TYPE =
             TypeToken.getParameterized(List::class.java, Channel::class.java).type
@@ -703,6 +921,69 @@ class Repository private constructor(private val appContext: Context) {
             }
         }
 
+        fun isGitHubRawUrl(rawUrl: String): Boolean {
+            val lower = rawUrl.trim().lowercase()
+            return lower.contains("://$RAW_GITHUB_PREFIX$RAW_GITHUB_DOMAIN/")
+        }
+
+        fun buildMirrorUrl(mirrorHost: String, cleanTargetUrl: String): String {
+            return "https://$mirrorHost/$cleanTargetUrl"
+        }
+
+        fun normalizeChannelMatchKey(name: String): String {
+            return name.trim()
+                .lowercase()
+                .replace(CHANNEL_KEY_STRIP_REGEX, "")
+        }
+
+        fun normalizeGroupName(rawGroup: String?, sourceUrl: String = ""): String {
+            val lowerUrl = sourceUrl.trim().lowercase()
+            val trimmedGroup = rawGroup?.trim().orEmpty()
+            val lowerGroup = trimmedGroup.lowercase()
+
+            return when {
+                lowerUrl.contains("/tw.m3u") || lowerUrl.endsWith("tw.m3u") -> GROUP_TAIWAN
+                lowerUrl.contains("/hk.m3u") || lowerUrl.endsWith("hk.m3u") -> GROUP_HK_TW
+                trimmedGroup.contains("台湾") || lowerGroup.contains("taiwan") -> GROUP_TAIWAN
+                trimmedGroup.contains("香港") ||
+                    trimmedGroup.contains("港台") ||
+                    lowerGroup.contains("hong kong") ||
+                    lowerGroup.contains("hongkong") -> GROUP_HK_TW
+                trimmedGroup.isNotBlank() -> trimmedGroup
+                else -> DEFAULT_STREAM_GROUP
+            }
+        }
+
+        fun sortChannelsByGroupPriority(channels: List<Channel>): List<Channel> {
+            return channels.sortedBy { groupPriority(it.group) }
+        }
+
+        private fun groupPriority(group: String): Int = when (group.trim()) {
+            GROUP_HK_TW -> 0
+            GROUP_TAIWAN -> 1
+            OFFICIAL_WEB_GROUP -> 2
+            GROUP_LOCAL -> 3
+            GROUP_INTERNATIONAL -> 4
+            else -> 5
+        }
+
+        fun deduplicateSourcesByUrl(sources: List<StreamSource>): MutableList<StreamSource> {
+            val seen = HashSet<String>()
+            val result = mutableListOf<StreamSource>()
+            for (src in sources) {
+                val trimmedUrl = src.url.trim()
+                if (trimmedUrl.isNotEmpty() && seen.add(trimmedUrl)) {
+                    result.add(
+                        src.copy(
+                            url = trimmedUrl,
+                            label = src.label.ifBlank { "线路${result.size + 1}" }
+                        )
+                    )
+                }
+            }
+            return result
+        }
+
         fun cleanStreamUrl(rawUrl: String): String {
             return rawUrl.trim()
                 .replace("&amp%3B", "&", ignoreCase = true)
@@ -713,16 +994,23 @@ class Repository private constructor(private val appContext: Context) {
             rawContent: String,
             sourceType: SourceType = SourceType.SUBSCRIPTION
         ): List<Channel> {
-            return parseMultipleM3u(listOf(rawContent), sourceType)
+            return parseMultipleM3uWithOrigins(listOf("" to rawContent), sourceType)
         }
 
         fun parseMultipleM3u(
             payloads: List<String>,
             sourceType: SourceType = SourceType.SUBSCRIPTION
         ): List<Channel> {
+            return parseMultipleM3uWithOrigins(payloads.map { "" to it }, sourceType)
+        }
+
+        fun parseMultipleM3uWithOrigins(
+            payloads: List<Pair<String, String>>,
+            sourceType: SourceType = SourceType.SUBSCRIPTION
+        ): List<Channel> {
             val aggregated = LinkedHashMap<String, Channel>()
 
-            for (rawContent in payloads) {
+            for ((sourceUrl, rawContent) in payloads) {
                 val content = rawContent.removePrefix("\uFEFF")
                 if (content.isBlank()) continue
 
@@ -785,16 +1073,15 @@ class Repository private constructor(private val appContext: Context) {
                             val cleanedUrl = cleanStreamUrl(line)
                             if (cleanedUrl.isNotBlank()) {
                                 val channelName = pendingName?.trim()?.takeIf { it.isNotBlank() } ?: "未命名频道"
-                                val groupName = pendingGroup?.trim()?.takeIf { it.isNotBlank() } ?: DEFAULT_STREAM_GROUP
+                                val matchKey = normalizeChannelMatchKey(channelName)
+                                val groupName = normalizeGroupName(pendingGroup, sourceUrl)
                                 val logoUrl = pendingLogo?.trim().orEmpty()
                                 val ua = pendingUserAgent?.trim().orEmpty()
                                 val ref = pendingReferer?.trim().orEmpty()
 
-                                val existing = aggregated[channelName]
+                                val existing = aggregated[matchKey]
                                 if (existing != null) {
-                                    val duplicate = existing.sources.any {
-                                        it.url == cleanedUrl && it.engine == EngineType.EXO
-                                    }
+                                    val duplicate = existing.sources.any { it.url.trim() == cleanedUrl }
                                     if (!duplicate) {
                                         existing.sources.add(
                                             StreamSource(
@@ -806,12 +1093,21 @@ class Repository private constructor(private val appContext: Context) {
                                             )
                                         )
                                     }
-                                    if (existing.logo.isBlank() && logoUrl.isNotBlank()) {
-                                        aggregated[channelName] = existing.copy(logo = logoUrl)
+                                    val upgradedLogo = existing.logo.ifBlank { logoUrl }
+                                    val upgradedGroup = if (existing.group == DEFAULT_STREAM_GROUP && groupName != DEFAULT_STREAM_GROUP) {
+                                        groupName
+                                    } else {
+                                        existing.group
+                                    }
+                                    if (upgradedLogo != existing.logo || upgradedGroup != existing.group) {
+                                        aggregated[matchKey] = existing.copy(
+                                            logo = upgradedLogo,
+                                            group = upgradedGroup
+                                        )
                                     }
                                 } else {
-                                    aggregated[channelName] = Channel(
-                                        id = deterministicChannelId(sourceType, channelName),
+                                    aggregated[matchKey] = Channel(
+                                        id = deterministicChannelId(sourceType, matchKey),
                                         name = channelName,
                                         group = groupName,
                                         logo = logoUrl,
@@ -857,11 +1153,10 @@ class Repository private constructor(private val appContext: Context) {
                 val cleanedUrl = cleanStreamUrl(rawUrl)
                 if (name.isBlank() || cleanedUrl.isBlank()) continue
 
-                val existing = aggregated[name]
+                val matchKey = normalizeChannelMatchKey(name)
+                val existing = aggregated[matchKey]
                 if (existing != null) {
-                    val duplicate = existing.sources.any {
-                        it.url == cleanedUrl && it.engine == EngineType.WEB
-                    }
+                    val duplicate = existing.sources.any { it.url.trim() == cleanedUrl }
                     if (!duplicate) {
                         existing.sources.add(
                             StreamSource(
@@ -872,8 +1167,8 @@ class Repository private constructor(private val appContext: Context) {
                         )
                     }
                 } else {
-                    aggregated[name] = Channel(
-                        id = deterministicChannelId(sourceType, name),
+                    aggregated[matchKey] = Channel(
+                        id = deterministicChannelId(sourceType, matchKey),
                         name = name,
                         group = group.trim().ifBlank { DEFAULT_WEB_GROUP },
                         logo = "",

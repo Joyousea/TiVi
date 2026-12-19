@@ -82,14 +82,20 @@ class RepositoryTest {
         assertEquals(channels.map { it.name }.distinct().size, channels.size)
 
         val scripts = repo.getScriptsSnapshot()
-        assertTrue(scripts.size >= 5)
+        assertTrue(scripts.size >= 9)
         assertTrue(scripts.any { it.matchPattern == "cctv.com" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
         assertTrue(scripts.any { it.matchPattern == "jstv.com" && it.enabled })
         assertTrue(scripts.any { it.matchPattern == "sztv.com.cn" && it.enabled })
         assertTrue(scripts.any { it.matchPattern == "cztv.com" && it.enabled })
+        assertTrue(scripts.any { it.matchPattern == "rthk.hk" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
+        assertTrue(scripts.any { it.matchPattern == "tvbs.com.tw" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
+        assertTrue(scripts.any { it.matchPattern == "fengshows.com" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
+        assertTrue(scripts.any { it.matchPattern == "youtube.com" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
 
         val matchedCctv = repo.findMatchingScripts("https://tv.cctv.com/live/cctv1/")
         assertTrue(matchedCctv.isNotEmpty())
+        val matchedTvbs = repo.findMatchingScripts("https://news.tvbs.com.tw/live/news4k")
+        assertTrue(matchedTvbs.isNotEmpty())
 
         val guangzhou = channels.firstOrNull { it.name == "广州综合" }
         assertNotNull(guangzhou)
@@ -99,7 +105,12 @@ class RepositoryTest {
 
         val officialWebChannels = channels.filter { it.group == Repository.OFFICIAL_WEB_GROUP }
         val streamChannels = channels.filter { it.sourceType == SourceType.SUBSCRIPTION }
-        assertEquals(74, officialWebChannels.size)
+        assertEquals(80, officialWebChannels.size)
+        val removedKeywords = listOf("南京新闻综合", "汕尾新闻综合", "哔哩哔哩直播", "斗鱼直播", "虎牙直播", "深圳都市")
+        assertTrue(channels.none { ch -> removedKeywords.any { kw -> ch.name.contains(kw) } })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "TVBS 新闻台 (24H)" && it.sources.first().url == "https://news.tvbs.com.tw/live/news4k" })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "东森新闻 EBC (24H)" && it.sources.first().url == "https://news.ebc.net.tw/live" })
+        assertNotNull(officialWebChannels.firstOrNull { it.name == "民视新闻 FTV (24H)" && it.sources.first().url == "https://www.ftvnews.com.tw/live/live-video/1/live.html" })
         assertTrue(officialWebChannels.all { it.sources.all { src -> src.engine == EngineType.WEB } })
         assertTrue(streamChannels.all { it.sources.all { src -> src.engine == EngineType.EXO } })
         assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
@@ -109,5 +120,159 @@ class RepositoryTest {
         assertNotNull(jstvOfficial)
         assertEquals(1, jstv!!.sources.size)
         assertEquals(1, jstvOfficial!!.sources.size)
+    }
+
+    @Test
+    fun `default subscriptions and mirror helpers match specification`() {
+        assertEquals(4, Repository.DEFAULT_SUBSCRIPTIONS.size)
+        assertEquals(
+            listOf(
+                "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u",
+                "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/APTV.m3u",
+                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u",
+                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u"
+            ),
+            Repository.DEFAULT_SUBSCRIPTIONS
+        )
+        assertEquals(
+            listOf("gh-proxy.com", "ghproxy.net", "mirror.ghproxy.com"),
+            Repository.GITHUB_MIRROR_HOSTS
+        )
+        assertTrue(Repository.isGitHubRawUrl(Repository.DEFAULT_SUBSCRIPTIONS.first()))
+        assertFalse(Repository.isGitHubRawUrl("https://example.com/list.m3u"))
+        assertEquals(
+            "https://gh-proxy.com/https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u",
+            Repository.buildMirrorUrl("gh-proxy.com", Repository.DEFAULT_SUBSCRIPTIONS[2])
+        )
+    }
+
+    @Test
+    fun `normalizeGroupName and priority sorting follow HK TW order`() {
+        assertEquals(
+            Repository.GROUP_TAIWAN,
+            Repository.normalizeGroupName("General", "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u")
+        )
+        assertEquals(
+            Repository.GROUP_HK_TW,
+            Repository.normalizeGroupName("News", "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u")
+        )
+        assertEquals(Repository.GROUP_TAIWAN, Repository.normalizeGroupName("Taiwan Live"))
+        assertEquals(Repository.GROUP_TAIWAN, Repository.normalizeGroupName("台湾新闻"))
+        assertEquals(Repository.GROUP_HK_TW, Repository.normalizeGroupName("Hong Kong"))
+        assertEquals(Repository.GROUP_HK_TW, Repository.normalizeGroupName("港台精选"))
+        assertEquals("体育频道", Repository.normalizeGroupName("体育频道"))
+
+        fun dummyChannel(name: String, group: String) = com.example.model.Channel(
+            id = name,
+            name = name,
+            group = group,
+            sources = mutableListOf(com.example.model.StreamSource(url = "https://example.com/$name.m3u8"))
+        )
+
+        val unsorted = listOf(
+            dummyChannel("other", "其他频道"),
+            dummyChannel("intl", Repository.GROUP_INTERNATIONAL),
+            dummyChannel("local", Repository.GROUP_LOCAL),
+            dummyChannel("web", Repository.OFFICIAL_WEB_GROUP),
+            dummyChannel("tw", Repository.GROUP_TAIWAN),
+            dummyChannel("hk", Repository.GROUP_HK_TW)
+        )
+        val sorted = Repository.sortChannelsByGroupPriority(unsorted)
+        assertEquals(
+            listOf(
+                Repository.GROUP_HK_TW,
+                Repository.GROUP_TAIWAN,
+                Repository.OFFICIAL_WEB_GROUP,
+                Repository.GROUP_LOCAL,
+                Repository.GROUP_INTERNATIONAL,
+                "其他频道"
+            ),
+            sorted.map { it.group }
+        )
+    }
+
+    @Test
+    fun `parseMultipleM3uWithOrigins aggregates across spaces and dashes and deduplicates exact urls`() {
+        val twPayload = """
+            #EXTM3U
+            #EXTINF:-1 group-title="General",TVBS - 新闻台
+            https://example.com/tvbs1.m3u8
+            #EXTINF:-1 group-title="General",TVBS新闻台
+            https://example.com/tvbs1.m3u8
+        """.trimIndent()
+        val hkPayload = """
+            #EXTM3U
+            #EXTINF:-1 group-title="News",TVBS — 新闻台
+            https://example.com/tvbs2.m3u8
+        """.trimIndent()
+
+        val result = Repository.parseMultipleM3uWithOrigins(
+            payloads = listOf(
+                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u" to twPayload,
+                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u" to hkPayload
+            ),
+            sourceType = SourceType.SUBSCRIPTION
+        )
+        assertEquals(1, result.size)
+        val channel = result.first()
+        assertEquals(Repository.GROUP_TAIWAN, channel.group)
+        assertEquals(2, channel.sources.size)
+        assertEquals("https://example.com/tvbs1.m3u8", channel.sources[0].url)
+        assertEquals("https://example.com/tvbs2.m3u8", channel.sources[1].url)
+    }
+
+    @Test
+    fun `initialize performs atomic incremental migration while preserving custom entries`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        val gson = com.google.gson.Gson()
+        val customSub = "https://custom.example.com/my.m3u"
+        val customScript = com.example.model.UserScript(
+            id = "user_custom_1",
+            name = "My Custom Script",
+            matchPattern = "custom.example.com",
+            jsCode = "console.log('ok');",
+            enabled = true
+        )
+        val customChannel = com.example.model.Channel(
+            id = "custom_local_1",
+            name = "我的自建台",
+            group = "自建频道",
+            sources = mutableListOf(com.example.model.StreamSource(url = "https://custom.example.com/live.m3u8")),
+            sourceType = SourceType.CUSTOM
+        )
+
+        val initializedField = Repository::class.java.getDeclaredField("initialized").apply {
+            isAccessible = true
+        }
+        try {
+            java.io.File(context.filesDir, "config.json").writeText(
+                gson.toJson(com.example.model.AppConfig(subscriptions = listOf(customSub)))
+            )
+            java.io.File(context.filesDir, "scripts.json").writeText(
+                gson.toJson(listOf(customScript))
+            )
+            java.io.File(context.filesDir, "channels.json").writeText(
+                gson.toJson(listOf(customChannel))
+            )
+
+            initializedField.setBoolean(repo, false)
+            repo.initialize()
+
+            val config = repo.getConfigSnapshot()
+            assertTrue(config.subscriptions.contains(customSub))
+            assertTrue(config.subscriptions.containsAll(Repository.DEFAULT_SUBSCRIPTIONS))
+
+            val scripts = repo.getScriptsSnapshot()
+            assertTrue(scripts.any { it.id == "user_custom_1" })
+            assertTrue(scripts.size >= 10)
+
+            val channels = repo.getChannelsSnapshot()
+            assertTrue(channels.any { it.id == "custom_local_1" })
+            assertEquals(80, channels.count { it.group == Repository.OFFICIAL_WEB_GROUP })
+            assertEquals(Repository.OFFICIAL_WEB_GROUP, channels.first().group)
+        } finally {
+            repo.resetToDefaults()
+        }
     }
 }

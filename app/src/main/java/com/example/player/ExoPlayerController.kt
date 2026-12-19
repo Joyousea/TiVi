@@ -21,6 +21,7 @@ import androidx.media3.ui.PlayerView
 import com.example.model.StreamSource
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import java.net.URI
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
@@ -68,9 +69,14 @@ class ExoPlayerController(
     @Volatile
     private var activeReferer: String = ""
 
+    @Volatile
+    private var activeOrigin: String = ""
+
     private var activeResolvedUrl: String = ""
     private var activeMimeType: String? = null
     private var hasRetriedWithoutMimeType: Boolean = false
+    private var forbiddenRetryCandidates: List<RequestHeaders> = emptyList()
+    private var forbiddenRetryIndex: Int = 0
     private var bufferingTimeoutRunnable: Runnable? = null
 
     private val playerListener = object : Player.Listener {
@@ -100,7 +106,23 @@ class ExoPlayerController(
 
         override fun onPlayerError(error: PlaybackException) {
             val session = activeSessionId
+            if (session == 0L) return
             cancelBufferingTimeout()
+
+            // Retry HTTP 403 with alternate Referer/Origin or IPTV player UA (bounded, distinct strategies)
+            if (isHttp403Error(error) &&
+                activeResolvedUrl.isNotBlank() &&
+                forbiddenRetryIndex < forbiddenRetryCandidates.size
+            ) {
+                val nextHeaders = forbiddenRetryCandidates[forbiddenRetryIndex]
+                forbiddenRetryIndex += 1
+                activeUserAgent = nextHeaders.userAgent
+                activeReferer = nextHeaders.referer
+                activeOrigin = nextHeaders.origin
+                callbacks.onLoadingStateChanged(session, true)
+                prepareAndPlay(session, activeResolvedUrl, activeMimeType)
+                return
+            }
 
             // Fallback retry once without explicit MIME type so DefaultExtractorsFactory can probe raw streams (e.g. extensionless TS)
             if (!hasRetriedWithoutMimeType &&
@@ -134,6 +156,11 @@ class ExoPlayerController(
 
             activeUserAgent = source.userAgent.trim().ifBlank { DEFAULT_BROWSER_UA }
             activeReferer = source.referer.trim()
+            activeOrigin = if (activeReferer.isNotBlank()) {
+                deriveOriginFromUrl(activeReferer).orEmpty()
+            } else {
+                ""
+            }
 
             val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
             val preferredMimeType = resolvePreferredMimeType(resolvedUrl)
@@ -141,6 +168,15 @@ class ExoPlayerController(
             activeResolvedUrl = resolvedUrl
             activeMimeType = preferredMimeType
             hasRetriedWithoutMimeType = false
+            forbiddenRetryCandidates = buildForbiddenRetryCandidates(
+                streamUrl = resolvedUrl,
+                initialHeaders = RequestHeaders(
+                    userAgent = activeUserAgent,
+                    referer = activeReferer,
+                    origin = activeOrigin
+                )
+            )
+            forbiddenRetryIndex = 0
 
             playerView.visibility = View.VISIBLE
             callbacks.onLoadingStateChanged(sessionId, true)
@@ -150,7 +186,7 @@ class ExoPlayerController(
     }
 
     private fun prepareAndPlay(sessionId: Long, resolvedUrl: String, mimeType: String?) {
-        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer)
+        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer, activeOrigin)
         val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUrl)
         if (!mimeType.isNullOrBlank()) {
             mediaItemBuilder.setMimeType(mimeType)
@@ -168,11 +204,18 @@ class ExoPlayerController(
         scheduleBufferingTimeout(sessionId)
     }
 
-    private fun buildDataSourceFactory(userAgent: String, referer: String): OkHttpDataSource.Factory {
+    private fun buildDataSourceFactory(
+        userAgent: String,
+        referer: String,
+        origin: String
+    ): OkHttpDataSource.Factory {
         val headers = HashMap<String, String>()
         headers["Accept"] = DEFAULT_ACCEPT_HEADER
         if (referer.isNotBlank()) {
             headers["Referer"] = referer
+        }
+        if (origin.isNotBlank()) {
+            headers["Origin"] = origin
         }
         return OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent(userAgent.ifBlank { DEFAULT_BROWSER_UA })
@@ -206,9 +249,13 @@ class ExoPlayerController(
     fun hardStop() {
         mainHandler.post {
             cancelBufferingTimeout()
+            activeSessionId = 0L
             activeResolvedUrl = ""
             activeMimeType = null
+            activeOrigin = ""
             hasRetriedWithoutMimeType = false
+            forbiddenRetryCandidates = emptyList()
+            forbiddenRetryIndex = 0
             exoPlayer.playWhenReady = false
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
@@ -279,6 +326,10 @@ class ExoPlayerController(
                 requestBuilder.header("Referer", activeReferer)
             }
 
+            if (activeOrigin.isNotBlank() && original.header("Origin").isNullOrBlank()) {
+                requestBuilder.header("Origin", activeOrigin)
+            }
+
             chain.proceed(requestBuilder.build())
         }
 
@@ -303,6 +354,55 @@ class ExoPlayerController(
 
         const val DEFAULT_BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val FALLBACK_PLAYER_UA = "VLC/3.0.20 LibVLC/3.0.20"
+
+        data class RequestHeaders(
+            val userAgent: String,
+            val referer: String,
+            val origin: String
+        )
+
+        fun isHttp403Error(error: PlaybackException): Boolean {
+            val cause = error.cause
+            return cause is HttpDataSource.InvalidResponseCodeException && cause.responseCode == 403
+        }
+
+        fun deriveOriginFromUrl(rawUrl: String): String? {
+            return runCatching {
+                val uri = URI(rawUrl.trim())
+                val scheme = uri.scheme?.lowercase() ?: return@runCatching null
+                val authority = uri.authority?.takeIf { it.isNotBlank() } ?: return@runCatching null
+                if (scheme != "http" && scheme != "https") return@runCatching null
+                "$scheme://$authority"
+            }.getOrNull()
+        }
+
+        fun buildForbiddenRetryCandidates(
+            streamUrl: String,
+            initialHeaders: RequestHeaders
+        ): List<RequestHeaders> {
+            val candidates = mutableListOf<RequestHeaders>()
+            val origin = deriveOriginFromUrl(streamUrl).orEmpty()
+            if (origin.isNotBlank()) {
+                val sameOriginCandidate = RequestHeaders(
+                    userAgent = DEFAULT_BROWSER_UA,
+                    referer = "$origin/",
+                    origin = origin
+                )
+                if (sameOriginCandidate != initialHeaders) {
+                    candidates.add(sameOriginCandidate)
+                }
+            }
+            val playerUaCandidate = RequestHeaders(
+                userAgent = FALLBACK_PLAYER_UA,
+                referer = "",
+                origin = ""
+            )
+            if (playerUaCandidate != initialHeaders && candidates.none { it == playerUaCandidate }) {
+                candidates.add(playerUaCandidate)
+            }
+            return candidates
+        }
 
         fun loadOrCreateDeviceId(context: Context): String {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -363,7 +463,11 @@ class ExoPlayerController(
         fun formatConciseError(error: PlaybackException): String {
             val cause = error.cause
             if (cause is HttpDataSource.InvalidResponseCodeException) {
-                return "HTTP ${cause.responseCode} 访问失败"
+                return when (cause.responseCode) {
+                    403 -> "源站拒绝访问 (403)"
+                    404 -> "流地址失效 (404)"
+                    else -> "HTTP ${cause.responseCode} 访问失败"
+                }
             }
             return when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
