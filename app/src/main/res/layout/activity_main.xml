@@ -104,7 +104,7 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
-        <!-- Top-Right Mini Quick Control Bar (Synced with Bottom-Left OSD) -->
+        <!-- Top-Right Touch-Only Quick Control Capsule Bar (Synced with OSD; never steals D-pad focus) -->
         <LinearLayout
             android:id="@+id/topRightQuickBar"
             android:layout_width="wrap_content"
@@ -113,6 +113,7 @@
             android:background="@drawable/bg_osd_card"
             android:clickable="true"
             android:focusable="false"
+            android:focusableInTouchMode="false"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="4dp"
@@ -120,19 +121,90 @@
             android:visibility="gone">
 
             <Button
-                android:id="@+id/btnQuickSwitchSource"
+                android:id="@+id/btnQuickRatio"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@android:color/transparent"
-                android:focusable="true"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
                 android:foreground="?attr/selectableItemBackground"
+                android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="14dp"
+                android:paddingHorizontal="10dp"
+                android:text="画面比例"
+                android:textAllCaps="false"
+                android:textColor="@color/tivi_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:background="#3394B3D6" />
+
+            <Button
+                android:id="@+id/btnQuickDecoder"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:foreground="?attr/selectableItemBackground"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="10dp"
+                android:text="解码切换"
+                android:textAllCaps="false"
+                android:textColor="@color/tivi_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:background="#3394B3D6" />
+
+            <Button
+                android:id="@+id/btnQuickSource"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:foreground="?attr/selectableItemBackground"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="10dp"
                 android:text="切线路"
                 android:textAllCaps="false"
                 android:textColor="@color/tivi_text_primary"
-                android:textSize="13sp"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="20dp"
+                android:background="#3394B3D6" />
+
+            <Button
+                android:id="@+id/btnQuickPip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:foreground="?attr/selectableItemBackground"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="10dp"
+                android:text="画中画"
+                android:textAllCaps="false"
+                android:textColor="@color/tivi_text_primary"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
@@ -145,15 +217,17 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:background="@android:color/transparent"
-                android:focusable="true"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
                 android:foreground="?attr/selectableItemBackground"
+                android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="14dp"
+                android:paddingHorizontal="10dp"
                 android:text="扫码管理"
                 android:textAllCaps="false"
                 android:textColor="@color/tivi_accent_cyan"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -285,7 +359,7 @@
         <!-- Bottom-Left TiviMate OSD Info Bar -->
         <LinearLayout
             android:id="@+id/osdContainer"
-            android:layout_width="420dp"
+            android:layout_width="460dp"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:background="@drawable/bg_osd_card"
@@ -368,6 +442,40 @@
                         android:textSize="11sp"
                         android:textStyle="bold" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvOsdCurrentProgram"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/tivi_text_primary"
+                    android:textSize="13sp"
+                    android:visibility="gone" />
+
+                <ProgressBar
+                    android:id="@+id/pbOsdProgramProgress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="4dp"
+                    android:layout_marginTop="4dp"
+                    android:max="100"
+                    android:progress="0"
+                    android:progressBackgroundTint="#3394B3D6"
+                    android:progressTint="@color/tivi_accent_cyan"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvOsdNextProgram"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/tivi_text_secondary"
+                    android:textSize="11sp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tvOsdNotice"

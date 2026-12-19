@@ -25,12 +25,20 @@ data class Channel(
     val group: String,
     val logo: String = "",
     val sources: MutableList<StreamSource>,
-    val sourceType: SourceType = SourceType.SUBSCRIPTION
+    val sourceType: SourceType = SourceType.SUBSCRIPTION,
+    val tvgId: String = ""
 ) {
     fun deepCopy(): Channel = copy(
         sources = sources.map { it.copy() }.toMutableList()
     )
 }
+
+data class EpgProgram(
+    val channelKey: String,
+    val title: String,
+    val startMs: Long,
+    val endMs: Long
+)
 
 data class UserScript(
     val id: String,
@@ -45,8 +53,14 @@ data class AppConfig(
     val autoRefreshMinutes: Int = 0,
     val lastChannelId: String = "",
     val favoriteChannelIds: List<String> = emptyList(),
-    val lastSyncTimestampMs: Long = 0L
-)
+    val lastSyncTimestampMs: Long = 0L,
+    val epgUrls: List<String> = DEFAULT_EPG_URLS
+) {
+    companion object {
+        const val DEFAULT_EPG_URL = "http://epg.51zmt.top:8000/e.xml.gz"
+        val DEFAULT_EPG_URLS = listOf(DEFAULT_EPG_URL)
+    }
+}
 
 data class SyncResult(
     val success: Boolean,

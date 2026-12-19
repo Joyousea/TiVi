@@ -15,8 +15,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.StreamSource
 import okhttp3.Interceptor
@@ -49,16 +52,12 @@ class ExoPlayerController(
     private val persistentDeviceId: String = loadOrCreateDeviceId(appContext)
     private val okHttpClient: OkHttpClient = buildCustomOkHttpClient()
 
-    private val exoPlayer: ExoPlayer = ExoPlayer.Builder(appContext)
-        .setAudioAttributes(
-            AudioAttributes.Builder()
-                .setUsage(C.USAGE_MEDIA)
-                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-                .build(),
-            false
-        )
-        .setHandleAudioBecomingNoisy(true)
-        .build()
+    @Volatile
+    private var useSoftwareDecoder: Boolean = false
+
+    private var resizeModeIndex: Int = 0
+
+    private var exoPlayer: ExoPlayer = createExoPlayer(useSoftwareDecoder)
 
     @Volatile
     private var activeSessionId: Long = 0L
@@ -146,7 +145,85 @@ class ExoPlayerController(
         playerView.player = exoPlayer
         playerView.useController = false
         playerView.keepScreenOn = true
+        playerView.resizeMode = RESIZE_MODES[resizeModeIndex].first
         exoPlayer.addListener(playerListener)
+    }
+
+    private fun createExoPlayer(preferSoftware: Boolean): ExoPlayer {
+        val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            val available = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            if (available.isEmpty()) {
+                available
+            } else if (preferSoftware) {
+                val software = available.filter { isSoftwareCodecName(it.name) }
+                if (software.isNotEmpty()) software + available.filterNot { isSoftwareCodecName(it.name) } else available
+            } else {
+                val hardware = available.filterNot { isSoftwareCodecName(it.name) }
+                if (hardware.isNotEmpty()) hardware + available.filter { isSoftwareCodecName(it.name) } else available
+            }
+        }
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(codecSelector)
+        return ExoPlayer.Builder(appContext, renderersFactory)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .build(),
+                false
+            )
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+    }
+
+    fun cycleResizeMode(): String {
+        resizeModeIndex = (resizeModeIndex + 1) % RESIZE_MODES.size
+        val (mode, label) = RESIZE_MODES[resizeModeIndex]
+        mainHandler.post {
+            playerView.resizeMode = mode
+        }
+        return label
+    }
+
+    fun toggleDecoderMode(): String {
+        useSoftwareDecoder = !useSoftwareDecoder
+        val preferSw = useSoftwareDecoder
+        val label = if (preferSw) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
+        mainHandler.post {
+            rebuildPlayerAndReload(preferSw)
+        }
+        return label
+    }
+
+    private fun rebuildPlayerAndReload(preferSoftware: Boolean) {
+        val savedSessionId = activeSessionId
+        val savedUrl = activeResolvedUrl
+        val savedMimeType = activeMimeType
+        val wasVisible = playerView.visibility == View.VISIBLE
+        val savedVolume = exoPlayer.volume
+
+        cancelBufferingTimeout()
+        exoPlayer.removeListener(playerListener)
+        playerView.player = null
+        exoPlayer.release()
+
+        val newPlayer = createExoPlayer(preferSoftware)
+        exoPlayer = newPlayer
+        newPlayer.volume = savedVolume
+        newPlayer.addListener(playerListener)
+        playerView.player = newPlayer
+        playerView.resizeMode = RESIZE_MODES[resizeModeIndex].first
+
+        if (savedSessionId != 0L && savedUrl.isNotBlank()) {
+            if (wasVisible) playerView.visibility = View.VISIBLE
+            callbacks.onLoadingStateChanged(savedSessionId, true)
+            prepareAndPlay(savedSessionId, savedUrl, savedMimeType)
+        }
     }
 
     fun play(sessionId: Long, source: StreamSource) {
@@ -355,6 +432,20 @@ class ExoPlayerController(
         const val DEFAULT_BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val FALLBACK_PLAYER_UA = "VLC/3.0.20 LibVLC/3.0.20"
+
+        const val DECODER_LABEL_HARDWARE = "解码模式：硬件加速"
+        const val DECODER_LABEL_SOFTWARE = "解码模式：系统软解"
+
+        private val RESIZE_MODES = listOf(
+            AspectRatioFrameLayout.RESIZE_MODE_FIT to "画面比例：原始比例",
+            AspectRatioFrameLayout.RESIZE_MODE_FILL to "画面比例：全屏拉伸",
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "画面比例：满屏裁剪"
+        )
+
+        fun isSoftwareCodecName(codecName: String): Boolean {
+            val lower = codecName.trim().lowercase()
+            return lower.startsWith("c2.android.") || lower.startsWith("omx.google.")
+        }
 
         data class RequestHeaders(
             val userAgent: String,
