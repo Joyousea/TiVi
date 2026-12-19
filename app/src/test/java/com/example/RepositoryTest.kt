@@ -69,21 +69,39 @@ class RepositoryTest {
     }
 
     @Test
-    fun `cold start loads default m3u and built-in web fallback channels`() = runBlocking(Dispatchers.IO) {
+    fun `cold start loads default m3u, tvauto web channels, and default scripts without duplicates`() = runBlocking(Dispatchers.IO) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repo = Repository.getInstance(context)
         repo.resetToDefaults()
+        val firstPassCount = repo.getChannelsSnapshot().size
 
+        // Repeated resetToDefaults must not duplicate channels or scripts
+        repo.resetToDefaults()
         val channels = repo.getChannelsSnapshot()
-        assertEquals(93, channels.size)
+        assertEquals(firstPassCount, channels.size)
+        assertEquals(channels.map { it.name }.distinct().size, channels.size)
+
+        val scripts = repo.getScriptsSnapshot()
+        assertTrue(scripts.size >= 5)
+        assertTrue(scripts.any { it.matchPattern == "cctv.com" && it.jsCode.contains("__TVAUTO_SITE_INJECTED__") })
+        assertTrue(scripts.any { it.matchPattern == "jstv.com" && it.enabled })
+        assertTrue(scripts.any { it.matchPattern == "sztv.com.cn" && it.enabled })
+        assertTrue(scripts.any { it.matchPattern == "cztv.com" && it.enabled })
+
+        val matchedCctv = repo.findMatchingScripts("https://tv.cctv.com/live/cctv1/")
+        assertTrue(matchedCctv.isNotEmpty())
 
         val guangzhou = channels.firstOrNull { it.name == "广州综合" }
         assertNotNull(guangzhou)
         assertFalse(guangzhou!!.sources.first().url.contains("&amp%3B"))
         assertTrue(guangzhou.sources.first().url.contains("&txSecret="))
+        assertEquals(EngineType.EXO, guangzhou.sources.first().engine)
 
-        val webChannels = channels.filter { it.group == Repository.DEFAULT_WEB_GROUP }
-        assertEquals(3, webChannels.size)
-        assertTrue(webChannels.all { it.sources.all { src -> src.engine == EngineType.WEB } })
+        val officialWebChannels = channels.filter { it.group == Repository.OFFICIAL_WEB_GROUP }
+        assertTrue(officialWebChannels.size >= 25)
+        assertTrue(officialWebChannels.all { it.sources.all { src -> src.engine == EngineType.WEB } })
+        val jstv = officialWebChannels.firstOrNull { it.name == "江苏卫视" }
+        assertNotNull(jstv)
+        assertEquals(2, jstv!!.sources.size)
     }
 }

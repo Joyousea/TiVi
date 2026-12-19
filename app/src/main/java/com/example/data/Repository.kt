@@ -450,6 +450,8 @@ class Repository private constructor(private val appContext: Context) {
                 channelsFile.delete()
                 scriptsFile.delete()
                 configFile.delete()
+                channelsCache.clear()
+                scriptsCache.clear()
                 loadOrSeedInternal()
             }
             initialized = true
@@ -463,6 +465,26 @@ class Repository private constructor(private val appContext: Context) {
     }
 
     private fun loadOrSeedInternal() {
+        // 1. Seed & emit user scripts BEFORE channels so WebView hijacking scripts are ready on first frame
+        val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { raw: UserScript ->
+            raw.copy(
+                id = raw.id.ifBlank { "script_${UUID.randomUUID().toString().take(8)}" },
+                name = raw.name.ifBlank { "未命名脚本" },
+                matchPattern = raw.matchPattern.ifBlank { "*" },
+                jsCode = raw.jsCode
+            )
+        }
+
+        scriptsCache.clear()
+        if (loadedScripts != null && scriptsFile.exists()) {
+            scriptsCache.addAll(loadedScripts)
+        } else {
+            scriptsCache.addAll(loadDefaultScriptsFromAssets())
+            persistScriptsLocked()
+        }
+        emitScriptsLocked()
+
+        // 2. Load cached channels or rebuild unified M3U + TVAuto official web channels from assets
         val loadedChannels = readJsonList(channelsFile, CHANNEL_LIST_TYPE) { raw: Channel ->
             raw.copy(
                 id = raw.id.ifBlank { deterministicChannelId(raw.sourceType, raw.name) },
@@ -477,26 +499,18 @@ class Repository private constructor(private val appContext: Context) {
             )
         }
 
-        val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { it }
-        val loadedConfig = readJsonObject(configFile, AppConfig::class.java)
-
         if (loadedChannels != null && channelsFile.exists()) {
             channelsCache.clear()
             channelsCache.addAll(loadedChannels.filter { it.sources.isNotEmpty() })
         } else {
-            val seededChannels = seedColdStartChannels()
+            val seededChannels = buildDefaultChannelsFromAssets()
             channelsCache.clear()
             channelsCache.addAll(seededChannels)
             persistChannelsLocked()
         }
 
-        scriptsCache.clear()
-        if (loadedScripts != null && scriptsFile.exists()) {
-            scriptsCache.addAll(loadedScripts)
-        } else {
-            persistScriptsLocked()
-        }
-
+        // 3. Load or seed app config
+        val loadedConfig = readJsonObject(configFile, AppConfig::class.java)
         configCache = if (loadedConfig != null && configFile.exists()) {
             loadedConfig.copy(
                 subscriptions = loadedConfig.subscriptions.ifEmpty { listOf(DEFAULT_SUBSCRIPTION_URL) }
@@ -509,18 +523,83 @@ class Repository private constructor(private val appContext: Context) {
         }
 
         emitChannelsLocked()
-        emitScriptsLocked()
         emitConfigLocked()
     }
 
-    private fun seedColdStartChannels(): List<Channel> {
+    private fun loadDefaultScriptsFromAssets(): List<UserScript> {
+        return runCatching {
+            val jsonText = appContext.assets.open(DEFAULT_SCRIPTS_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+            if (jsonText.isBlank()) return@runCatching emptyList()
+
+            val parsedDtos: List<DefaultScriptDto>? = gson.fromJson(jsonText, SCRIPT_DTO_LIST_TYPE)
+            parsedDtos.orEmpty().mapIndexedNotNull { idx, dto ->
+                val code = dto.jsCode?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                val pattern = dto.matchPattern?.trim()?.takeIf { it.isNotBlank() } ?: return@mapIndexedNotNull null
+                UserScript(
+                    id = dto.id?.trim()?.takeIf { it.isNotBlank() } ?: "builtin_script_${idx + 1}",
+                    name = dto.name?.trim()?.takeIf { it.isNotBlank() } ?: "内置脚本 ${idx + 1}",
+                    matchPattern = pattern,
+                    jsCode = code,
+                    enabled = dto.enabled ?: true
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun buildDefaultChannelsFromAssets(): List<Channel> {
         val m3uText = runCatching {
-            appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader().use { it.readText() }
+            appContext.assets.open(DEFAULT_M3U_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
         }.getOrDefault("")
 
-        val streamChannels = parseM3u(m3uText, SourceType.SUBSCRIPTION)
-        val fallbackWebChannels = createBuiltInWebChannels()
-        return streamChannels + fallbackWebChannels
+        val tvAutoText = runCatching {
+            appContext.assets.open(DEFAULT_TVAUTO_ASSET)
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+        }.getOrDefault("")
+
+        val m3uChannels = parseM3u(m3uText, SourceType.SUBSCRIPTION)
+        val webChannels = parseTvAutoFormat(
+            rawContent = tvAutoText,
+            group = OFFICIAL_WEB_GROUP,
+            sourceType = SourceType.CUSTOM
+        ).ifEmpty { createBuiltInWebChannels() }
+
+        val mergedByName = LinkedHashMap<String, Channel>()
+
+        for (channel in m3uChannels) {
+            val key = channel.name.trim()
+            val existing = mergedByName[key]
+            if (existing != null) {
+                mergeSourcesIntoChannel(existing, channel.sources)
+            } else {
+                mergedByName[key] = channel.deepCopy()
+            }
+        }
+
+        for (webChannel in webChannels) {
+            val key = webChannel.name.trim()
+            val existing = mergedByName[key]
+            if (existing != null) {
+                mergeSourcesIntoChannel(existing, webChannel.sources)
+            } else {
+                mergedByName[key] = webChannel.deepCopy()
+            }
+        }
+
+        return mergedByName.values.toList()
+    }
+
+    private fun mergeSourcesIntoChannel(target: Channel, incoming: List<StreamSource>) {
+        for (src in incoming) {
+            val exists = target.sources.any { it.url == src.url && it.engine == src.engine }
+            if (!exists) {
+                target.sources.add(src.copy(label = "线路${target.sources.size + 1}"))
+            }
+        }
     }
 
     private fun createBuiltInWebChannels(): List<Channel> {
@@ -528,11 +607,11 @@ class Repository private constructor(private val appContext: Context) {
             Channel(
                 id = "web_cctv1",
                 name = "CCTV-1 综合",
-                group = DEFAULT_WEB_GROUP,
+                group = OFFICIAL_WEB_GROUP,
                 logo = "",
                 sources = mutableListOf(
                     StreamSource(
-                        url = "https://cctv.com",
+                        url = "https://tv.cctv.com/live/cctv1/",
                         engine = EngineType.WEB,
                         label = "线路1"
                     )
@@ -542,11 +621,11 @@ class Repository private constructor(private val appContext: Context) {
             Channel(
                 id = "web_cctv5",
                 name = "CCTV-5 体育",
-                group = DEFAULT_WEB_GROUP,
+                group = OFFICIAL_WEB_GROUP,
                 logo = "",
                 sources = mutableListOf(
                     StreamSource(
-                        url = "https://cctv.com",
+                        url = "https://tv.cctv.com/live/cctv5/",
                         engine = EngineType.WEB,
                         label = "线路1"
                     )
@@ -556,7 +635,7 @@ class Repository private constructor(private val appContext: Context) {
             Channel(
                 id = "web_jstv",
                 name = "江苏卫视",
-                group = DEFAULT_WEB_GROUP,
+                group = OFFICIAL_WEB_GROUP,
                 logo = "",
                 sources = mutableListOf(
                     StreamSource(
@@ -638,12 +717,23 @@ class Repository private constructor(private val appContext: Context) {
         }.getOrNull()
     }
 
+    private data class DefaultScriptDto(
+        val id: String? = null,
+        val name: String? = null,
+        val matchPattern: String? = null,
+        val jsCode: String? = null,
+        val enabled: Boolean? = null
+    )
+
     companion object {
         const val DEFAULT_M3U_ASSET = "default.m3u"
+        const val DEFAULT_TVAUTO_ASSET = "tvauto_default.txt"
+        const val DEFAULT_SCRIPTS_ASSET = "default_scripts.json"
         const val DEFAULT_SUBSCRIPTION_URL =
             "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u"
         const val DEFAULT_STREAM_GROUP = "默认频道"
         const val DEFAULT_WEB_GROUP = "网页直播"
+        const val OFFICIAL_WEB_GROUP = "官方网页"
 
         private const val CHANNELS_FILE_NAME = "channels.json"
         private const val SCRIPTS_FILE_NAME = "scripts.json"
@@ -657,6 +747,8 @@ class Repository private constructor(private val appContext: Context) {
             TypeToken.getParameterized(List::class.java, Channel::class.java).type
         private val SCRIPT_LIST_TYPE =
             TypeToken.getParameterized(List::class.java, UserScript::class.java).type
+        private val SCRIPT_DTO_LIST_TYPE =
+            TypeToken.getParameterized(List::class.java, DefaultScriptDto::class.java).type
 
         @Volatile
         private var instance: Repository? = null
