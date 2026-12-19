@@ -48,7 +48,18 @@ class Repository private constructor(private val appContext: Context) {
     private val _config = MutableStateFlow(configCache)
     val config: StateFlow<AppConfig> = _config.asStateFlow()
 
-    suspend fun initialize() = mutex.withLock { if (!initialized) { withContext(Dispatchers.IO) { loadOrSeedInternalLocked() }; initialized = true } }
+    suspend fun initialize() = mutex.withLock {
+        if (!initialized) {
+            withContext(Dispatchers.IO) {
+                runCatching { loadOrSeedInternalLocked() }.onFailure {
+                    runCatching { channelsFile.delete(); scriptsFile.delete(); configFile.delete() }
+                    channelsCache.clear(); scriptsCache.clear(); configCache = defaultAppConfig()
+                    loadOrSeedInternalLocked()
+                }
+            }
+            initialized = true
+        }
+    }
 
     suspend fun getChannelsSnapshot(): List<Channel> { ensureInitialized(); return mutex.withLock { snapshotChannelsLocked() } }
     suspend fun getScriptsSnapshot(): List<UserScript> { ensureInitialized(); return mutex.withLock { scriptsCache.map { it.copy() } } }
@@ -322,14 +333,23 @@ class Repository private constructor(private val appContext: Context) {
         throw lastEx ?: IllegalStateException("订阅拉取失败: $cleanUrl")
     }
 
+    @Suppress("UNCHECKED_CAST", "USELESS_CAST")
     private fun loadOrSeedInternalLocked() {
         val defaultScripts = loadDefaultScriptsFromAssets()
         val defaultWeb = loadDefaultWebChannelsFromAssets()
 
         // 1. Seed & incrementally migrate scripts first so WebView rules are ready on first frame
         var scriptsDirty = false
-        val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) {
-            it.copy(id = it.id.ifBlank { "script_${UUID.randomUUID().toString().take(8)}" }, name = it.name.ifBlank { "未命名脚本" }, matchPattern = it.matchPattern.ifBlank { "*" })
+        val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { raw ->
+            val rawId = raw.id as String?; val rawName = raw.name as String?; val rawPat = raw.matchPattern as String?; val rawCode = raw.jsCode as String?
+            if (rawId == null || rawName == null || rawPat == null || rawCode == null) scriptsDirty = true
+            UserScript(
+                id = rawId?.trim()?.ifBlank { null } ?: "script_${UUID.randomUUID().toString().take(8)}",
+                name = rawName?.trim()?.ifBlank { null } ?: "未命名脚本",
+                matchPattern = rawPat?.trim()?.ifBlank { null } ?: "*",
+                jsCode = rawCode.orEmpty(),
+                enabled = raw.enabled
+            )
         }
         scriptsCache.clear()
         if (loadedScripts != null && scriptsFile.exists()) {
@@ -343,13 +363,20 @@ class Repository private constructor(private val appContext: Context) {
         // 2. Seed & incrementally migrate channels (strict EXO/WEB isolation)
         var channelsDirty = false
         val loadedChannels = readJsonList<Channel>(channelsFile, CHANNEL_LIST_TYPE) { raw ->
-            raw.copy(
-                id = raw.id.ifBlank { deterministicChannelId(raw.sourceType, raw.name) },
-                name = raw.name.ifBlank { "未命名频道" }, group = raw.group.ifBlank { DEFAULT_STREAM_GROUP },
-                sources = deduplicateSourcesByUrl(raw.sources.orEmpty().mapIndexed { i, s ->
-                    s.copy(url = cleanStreamUrl(s.url), label = s.label.ifBlank { "线路${i + 1}" })
-                }.filter { it.url.isNotBlank() })
-            )
+            val rawType = raw.sourceType as SourceType?; val rawId = raw.id as String?; val rawName = raw.name as String?
+            val rawGroup = raw.group as String?; val rawLogo = raw.logo as String?; val rawSources = raw.sources as List<StreamSource?>?
+            if (rawType == null || rawId == null || rawName == null || rawGroup == null || rawLogo == null || rawSources == null) channelsDirty = true
+            val sourceType = rawType ?: SourceType.SUBSCRIPTION
+            val name = rawName?.trim()?.ifBlank { null } ?: "未命名频道"
+            val cleanSources = deduplicateSourcesByUrl(rawSources.orEmpty().mapIndexedNotNull { i, s ->
+                if (s == null) { channelsDirty = true; return@mapIndexedNotNull null }
+                val sUrl = s.url as String?; val sEngine = s.engine as EngineType?
+                val sUa = s.userAgent as String?; val sRef = s.referer as String?; val sLabel = s.label as String?
+                if (sUrl == null || sEngine == null || sUa == null || sRef == null || sLabel == null) channelsDirty = true
+                val url = cleanStreamUrl(sUrl.orEmpty()); if (url.isBlank()) return@mapIndexedNotNull null
+                StreamSource(url, sEngine ?: EngineType.AUTO, sUa.orEmpty().trim(), sRef.orEmpty().trim(), sLabel?.trim()?.ifBlank { null } ?: "线路${i + 1}")
+            })
+            Channel(rawId?.trim()?.ifBlank { null } ?: deterministicChannelId(sourceType, name), name, rawGroup?.trim()?.ifBlank { null } ?: DEFAULT_STREAM_GROUP, rawLogo.orEmpty().trim(), cleanSources, sourceType)
         }
         channelsCache.clear()
         if (loadedChannels != null && channelsFile.exists()) {
@@ -364,10 +391,11 @@ class Repository private constructor(private val appContext: Context) {
         var configDirty = false
         val loadedCfg = readJsonObject(configFile, AppConfig::class.java)
         configCache = if (loadedCfg != null && configFile.exists()) {
-            val cleaned = loadedCfg.subscriptions.map { it.trim() }.filter { it.isNotBlank() }
+            val rawSubs = loadedCfg.subscriptions as List<String?>?; val rawLastId = loadedCfg.lastChannelId as String?
+            val cleaned = rawSubs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
             val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
-            if (merged.size != cleaned.size || cleaned.size != loadedCfg.subscriptions.size) configDirty = true
-            loadedCfg.copy(subscriptions = merged.toList())
+            if (rawSubs == null || rawLastId == null || merged.size != cleaned.size || cleaned.size != rawSubs.size) configDirty = true
+            AppConfig(subscriptions = merged.toList(), autoRefreshMinutes = loadedCfg.autoRefreshMinutes, lastChannelId = rawLastId.orEmpty().trim())
         } else { configDirty = true; defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty()) }
         if (configDirty) persistConfigLocked()
         emitChannelsLocked(); emitConfigLocked()
@@ -441,8 +469,8 @@ class Repository private constructor(private val appContext: Context) {
         if (target.exists()) target.delete()
         if (!tmp.renameTo(target)) { target.writeText(json, Charsets.UTF_8); tmp.delete() }
     }
-    private inline fun <T> readJsonList(file: File, type: java.lang.reflect.Type, sanitize: (T) -> T): List<T>? =
-        if (!file.exists()) null else runCatching { file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let { gson.fromJson<List<T>>(it, type)?.map(sanitize) } }.getOrNull()
+    private inline fun <T : Any> readJsonList(file: File, type: java.lang.reflect.Type, sanitize: (T) -> T): List<T>? =
+        if (!file.exists()) null else runCatching { file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let { gson.fromJson<List<T?>>(it, type)?.mapNotNull { item -> item?.let(sanitize) } } }.getOrNull()
     private fun <T> readJsonObject(file: File, clazz: Class<T>): T? =
         if (!file.exists()) null else runCatching { file.readText(Charsets.UTF_8).takeIf { it.isNotBlank() }?.let { gson.fromJson(it, clazz) } }.getOrNull()
     private data class DefaultScriptDto(val id: String? = null, val name: String? = null, val matchPattern: String? = null, val jsCode: String? = null, val enabled: Boolean? = null)

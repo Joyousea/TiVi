@@ -59,19 +59,21 @@ class WebViewController(
     private var pageTimeoutRunnable: Runnable? = null
 
     init {
-        configureWebView()
+        runCatching { configureWebView() }
         observeScriptsHotReload()
     }
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun configureWebView() {
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        runCatching { webView.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
         webView.setBackgroundColor(0xFF000000.toInt())
         webView.isHorizontalScrollBarEnabled = false
         webView.isVerticalScrollBarEnabled = false
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(webView, true)
+        runCatching {
+            CookieManager.getInstance().apply {
+                setAcceptCookie(true)
+                setAcceptThirdPartyCookies(webView, true)
+            }
         }
         activeUserAgent = resolveUserAgent("")
         webView.settings.apply {
@@ -89,7 +91,7 @@ class WebViewController(
             allowContentAccess = false
             userAgentString = activeUserAgent
         }
-        webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME)
+        runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
         webView.webChromeClient = object : WebChromeClient() {}
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
