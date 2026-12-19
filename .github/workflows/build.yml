@@ -1,1 +1,35 @@
+name: Build TiviAuto Pro APK
 
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch: # 支持在 GitHub 网页端手动点击运行
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 1. 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 2. 配置 JDK 17 环境
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: 3. 初始化 Gradle 环境并缓存
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: 4. 编译生成 Debug APK（免签名直接安装）
+        run: gradle assembleDebug --stacktrace
+
+      - name: 5. 上传 APK 构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: TiviAuto-Pro-Debug-APK
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 30
