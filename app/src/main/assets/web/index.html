@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>TiviAuto Pro · 局域网管理控制台</title>
+  <style>
+    :root {
+      --bg: #070c14;
+      --bg-glow: radial-gradient(circle at 18% 12%, rgba(0, 229, 255, 0.14), transparent 46%),
+                 radial-gradient(circle at 86% 84%, rgba(56, 139, 253, 0.14), transparent 48%);
+      --glass: rgba(17, 26, 42, 0.78);
+      --glass-strong: rgba(13, 21, 35, 0.92);
+      --border: rgba(148, 179, 214, 0.18);
+      --accent: #00e5ff;
+      --accent-soft: rgba(0, 229, 255, 0.16);
+      --danger: #ff5c7a;
+      --success: #2ee59d;
+      --warn: #ffb84d;
+      --text: #f3f7fc;
+      --muted: #93a7c2;
+      --radius: 14px;
+    }
+
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--text);
+      background-color: var(--bg);
+      background-image: var(--bg-glow);
+      background-attachment: fixed;
+      padding-bottom: 76px;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: var(--glass-strong);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 12px var(--accent);
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      letter-spacing: 0.3px;
+      font-weight: 700;
+    }
+
+    .badge {
+      font-size: 12px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid rgba(0, 229, 255, 0.32);
+      padding: 4px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 16px;
+    }
+
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+      background: var(--glass);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 6px;
+      backdrop-filter: blur(14px);
+    }
+
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 10px 6px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.18s ease;
+    }
+
+    .tab-btn.active {
+      background: var(--accent-soft);
+      color: var(--accent);
+      box-shadow: inset 0 0 0 1px rgba(0, 229, 255, 0.35);
+    }
+
+    .panel { display: none; }
+    .panel.active { display: block; }
+
+    .card {
+      background: var(--glass);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      margin-bottom: 14px;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+    }
+
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+
+    .card-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 10px;
+      flex: 1;
+      min-width: 180px;
+    }
+
+    label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      background: rgba(8, 13, 22, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-size: 14px;
+      outline: none;
+      font-family: inherit;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(0, 229, 255, 0.16);
+    }
+
+    textarea {
+      min-height: 112px;
+      resize: vertical;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 13px;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      background: rgba(25, 38, 60, 0.85);
+      color: var(--text);
+      padding: 9px 14px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-decoration: none;
+      transition: transform 0.1s ease, border-color 0.18s ease;
+    }
+
+    .btn:active { transform: scale(0.97); }
+    .btn-primary {
+      background: linear-gradient(135deg, #00c6ff, #0072ff);
+      border-color: transparent;
+      color: #fff;
+    }
+    .btn-accent {
+      background: var(--accent-soft);
+      border-color: rgba(0, 229, 255, 0.42);
+      color: var(--accent);
+    }
+    .btn-danger {
+      background: rgba(255, 92, 122, 0.14);
+      border-color: rgba(255, 92, 122, 0.36);
+      color: var(--danger);
+    }
+    .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+
+    .channel-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(9, 15, 25, 0.68);
+      border: 1px solid rgba(148, 179, 214, 0.12);
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+
+    .channel-meta { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 200px; }
+    .channel-title { font-size: 14px; font-weight: 700; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .ch-num {
+      color: var(--accent);
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+      background: var(--accent-soft);
+      padding: 2px 7px;
+      border-radius: 6px;
+    }
+    .ch-sub { font-size: 12px; color: var(--muted); }
+    .pill {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: rgba(148, 179, 214, 0.12);
+      color: var(--muted);
+    }
+    .pill.web { color: var(--warn); background: rgba(255, 184, 77, 0.14); }
+    .pill.exo { color: var(--success); background: rgba(46, 229, 157, 0.14); }
+
+    .source-box {
+      padding: 12px;
+      border-radius: 12px;
+      background: rgba(8, 14, 24, 0.72);
+      border: 1px dashed rgba(148, 179, 214, 0.24);
+      margin-bottom: 10px;
+    }
+
+    .remote-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 12px;
+      max-width: 440px;
+      margin: 0 auto 16px;
+    }
+
+    .remote-btn {
+      padding: 18px 12px;
+      font-size: 15px;
+      border-radius: 14px;
+      background: rgba(20, 32, 52, 0.85);
+      border: 1px solid rgba(0, 229, 255, 0.26);
+      color: var(--text);
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .remote-btn.wide { grid-column: span 2; }
+    .remote-btn:active { background: var(--accent-soft); border-color: var(--accent); }
+
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 22px;
+      transform: translateX(-50%) translateY(20px);
+      background: rgba(10, 17, 29, 0.96);
+      border: 1px solid var(--accent);
+      color: var(--text);
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 13px;
+      opacity: 0;
+      pointer-events: none;
+      transition: all 0.22s ease;
+      z-index: 99;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+    }
+
+    .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    @media (max-width: 600px) {
+      .tabs { gap: 4px; }
+      .tab-btn { font-size: 12px; padding: 9px 4px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <h1>TiviAuto Pro 控制台</h1>
+    </div>
+    <span class="badge" id="channelCountBadge">加载中...</span>
+  </header>
+
+  <main class="container">
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="channels">频道与线路</button>
+      <button class="tab-btn" data-tab="subscription">远程订阅</button>
+      <button class="tab-btn" data-tab="scripts">用户脚本</button>
+      <button class="tab-btn" data-tab="remote">虚拟遥控器</button>
+    </nav>
+
+    <!-- Tab 1: Channels & Multi-Source -->
+    <section id="tab-channels" class="panel active">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title" id="channelFormTitle">新增 / 编辑频道（支持多线路）</h2>
+          <button class="btn btn-sm" type="button" onclick="resetChannelForm()">重置表单</button>
+        </div>
+        <input type="hidden" id="editChannelId" />
+        <div class="row">
+          <div class="field">
+            <label>频道名称</label>
+            <input id="chName" placeholder="例如：CCTV-1 综合" />
+          </div>
+          <div class="field">
+            <label>频道分组</label>
+            <input id="chGroup" placeholder="例如：网页直播 / 央视卫视" value="网页直播" />
+          </div>
+          <div class="field">
+            <label>台标 Logo（可选）</label>
+            <input id="chLogo" placeholder="https://..." />
+          </div>
+        </div>
+        <div id="sourcesContainer"></div>
+        <div class="row" style="justify-content: space-between; margin-top: 8px;">
+          <button class="btn btn-accent" type="button" onclick="addSourceRow()">+ 添加备用线路</button>
+          <button class="btn btn-primary" type="button" onclick="saveChannel()">保存频道</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">批量导入 / 导出（#EXTM3U 与 TVAuto 6.0 格式）</h2>
+          <div class="row">
+            <a class="btn btn-sm btn-accent" href="/api/export/txt" download>导出 TXT</a>
+            <a class="btn btn-sm btn-accent" href="/api/export/m3u" download>导出 M3U</a>
+          </div>
+        </div>
+        <div class="field">
+          <label>粘贴 #EXTM3U 内容或 TVAuto "频道名称","频道地址"; 文本</label>
+          <textarea id="importText" placeholder='"CCTV-1 综合","https://cctv.com";'></textarea>
+        </div>
+        <div class="row">
+          <div class="field" style="margin-bottom: 0;">
+            <input id="importGroup" placeholder="TVAuto 默认分组（可选，默认 网页直播）" />
+          </div>
+          <button class="btn btn-primary" type="button" onclick="importChannels()">立即导入</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">当前频道列表</h2>
+          <div class="row" style="flex: 1; justify-content: flex-end;">
+            <input id="searchInput" style="max-width: 220px;" placeholder="搜索频道或分组..." oninput="renderChannelList()" />
+            <select id="groupFilter" style="max-width: 160px;" onchange="renderChannelList()">
+              <option value="">全部分组</option>
+            </select>
+          </div>
+        </div>
+        <div id="channelList"></div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Subscriptions -->
+    <section id="tab-subscription" class="panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">远程 M3U 订阅同步</h2>
+          <button class="btn btn-primary" type="button" onclick="syncSubscriptions()">保存并立即同步</button>
+        </div>
+        <div class="field">
+          <label>订阅链接列表（每行一个 URL，同步仅更新 SUBSCRIPTION 源，保留自定义频道与脚本）</label>
+          <textarea id="subUrls" placeholder="https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u"></textarea>
+        </div>
+        <div class="field" style="max-width: 240px;">
+          <label>自动刷新间隔（分钟，0 为关闭）</label>
+          <input id="autoRefreshMinutes" type="number" min="0" value="0" />
+        </div>
+        <div id="syncResultBox" class="ch-sub"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: UserScripts -->
+    <section id="tab-scripts" class="panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">TVAuto 用户脚本编辑器（保存即热重载）</h2>
+          <button class="btn btn-sm" type="button" onclick="resetScriptForm()">新建脚本</button>
+        </div>
+        <input type="hidden" id="editScriptId" />
+        <div class="row">
+          <div class="field">
+            <label>脚本名称</label>
+            <input id="scriptName" placeholder="例如：央视网自动全屏去广告" />
+          </div>
+          <div class="field">
+            <label>匹配规则（域名 / 片段 / 完整 URL / *）</label>
+            <input id="scriptPattern" placeholder="例如：cctv.com" />
+          </div>
+        </div>
+        <div class="field">
+          <label>JavaScript 代码（命中时优先于通用全屏脚本执行）</label>
+          <textarea id="scriptCode" placeholder="const v = document.querySelector('video'); if (v) { v.muted = false; v.play(); }"></textarea>
+        </div>
+        <div class="row" style="justify-content: space-between;">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+            <input type="checkbox" id="scriptEnabled" checked style="width:auto;" />
+            启用该脚本
+          </label>
+          <button class="btn btn-primary" type="button" onclick="saveScript()">保存并热重载</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">已配置脚本</h2>
+        </div>
+        <div id="scriptList"></div>
+      </div>
+    </section>
+
+    <!-- Tab 4: Virtual Remote -->
+    <section id="tab-remote" class="panel">
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">手机触控虚拟遥控器</h2>
+          <span class="ch-sub">实时局域网指令控制 TV / 播放端</span>
+        </div>
+        <div class="remote-grid">
+          <button class="remote-btn wide" type="button" onclick="sendRemote('UP')">▲ 上一台 (CH+)</button>
+          <button class="remote-btn" type="button" onclick="sendRemote('NEXT_SOURCE')">⇄ 切换线路</button>
+          <button class="remote-btn" type="button" onclick="sendRemote('RELOAD')">↻ 重载画面</button>
+          <button class="remote-btn wide" type="button" onclick="sendRemote('RAW_MODE')">🌐 切换原始网页模式</button>
+          <button class="remote-btn wide" type="button" onclick="sendRemote('DOWN')">▼ 下一台 (CH-)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2 class="card-title">快速点播换台</h2>
+        </div>
+        <div id="remoteChannelQuickList"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let allChannels = [];
+    let allGroups = [];
+    let allScripts = [];
+
+    document.querySelectorAll('.tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+        document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('tab-' + btn.dataset.tab).classList.add('active');
+      });
+    });
+
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.add('show');
+      clearTimeout(el._timer);
+      el._timer = setTimeout(() => el.classList.remove('show'), 2600);
+    }
+
+    async function apiJson(url, options = {}) {
+      const res = await fetch(url, {
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        ...options
+      });
+      return res.json();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function addSourceRow(src = {}) {
+      const container = document.getElementById('sourcesContainer');
+      const idx = container.children.length + 1;
+      const box = document.createElement('div');
+      box.className = 'source-box';
+      box.innerHTML = `
+        <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+          <strong style="font-size:13px;color:var(--accent);">线路 #${idx}</strong>
+          <button type="button" class="btn btn-sm btn-danger" onclick="this.closest('.source-box').remove()">移除</button>
+        </div>
+        <div class="row">
+          <div class="field" style="flex:2;min-width:220px;">
+            <label>播放地址 URL</label>
+            <input class="src-url" value="${escapeHtml(src.url || '')}" placeholder="https://... 或 .m3u8" />
+          </div>
+          <div class="field" style="max-width:140px;">
+            <label>引擎指定</label>
+            <select class="src-engine">
+              <option value="AUTO" ${(!src.engine || src.engine === 'AUTO') ? 'selected' : ''}>AUTO 自动</option>
+              <option value="EXO" ${src.engine === 'EXO' ? 'selected' : ''}>EXO 流媒体</option>
+              <option value="WEB" ${src.engine === 'WEB' ? 'selected' : ''}>WEB 网页劫持</option>
+            </select>
+          </div>
+          <div class="field" style="max-width:130px;">
+            <label>线路标签</label>
+            <input class="src-label" value="${escapeHtml(src.label || ('线路' + idx))}" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="field" style="margin-bottom:0;">
+            <label>独立 User-Agent（可选）</label>
+            <input class="src-ua" value="${escapeHtml(src.userAgent || '')}" placeholder="留空使用默认浏览器 UA" />
+          </div>
+          <div class="field" style="margin-bottom:0;">
+            <label>独立 Referer（可选）</label>
+            <input class="src-referer" value="${escapeHtml(src.referer || '')}" placeholder="https://..." />
+          </div>
+        </div>
+      `;
+      container.appendChild(box);
+    }
+
+    function resetChannelForm() {
+      document.getElementById('editChannelId').value = '';
+      document.getElementById('channelFormTitle').textContent = '新增 / 编辑频道（支持多线路）';
+      document.getElementById('chName').value = '';
+      document.getElementById('chGroup').value = '网页直播';
+      document.getElementById('chLogo').value = '';
+      document.getElementById('sourcesContainer').innerHTML = '';
+      addSourceRow({ engine: 'WEB', label: '线路1' });
+    }
+
+    function editChannel(id) {
+      const ch = allChannels.find(c => c.id === id);
+      if (!ch) return;
+      document.getElementById('editChannelId').value = ch.id;
+      document.getElementById('channelFormTitle').textContent = '正在编辑：' + ch.name;
+      document.getElementById('chName').value = ch.name;
+      document.getElementById('chGroup').value = ch.group;
+      document.getElementById('chLogo').value = ch.logo || '';
+      const container = document.getElementById('sourcesContainer');
+      container.innerHTML = '';
+      (ch.sources || []).forEach(s => addSourceRow(s));
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    async function saveChannel() {
+      const sources = Array.from(document.querySelectorAll('#sourcesContainer .source-box')).map((box, i) => ({
+        url: box.querySelector('.src-url').value.trim(),
+        engine: box.querySelector('.src-engine').value,
+        label: box.querySelector('.src-label').value.trim() || ('线路' + (i + 1)),
+        userAgent: box.querySelector('.src-ua').value.trim(),
+        referer: box.querySelector('.src-referer').value.trim()
+      })).filter(s => s.url.length > 0);
+
+      const payload = {
+        action: 'upsert',
+        channel: {
+          id: document.getElementById('editChannelId').value.trim(),
+          name: document.getElementById('chName').value.trim(),
+          group: document.getElementById('chGroup').value.trim() || '网页直播',
+          logo: document.getElementById('chLogo').value.trim(),
+          sources
+        }
+      };
+
+      const res = await apiJson('/api/channels', { method: 'POST', body: JSON.stringify(payload) });
+      if (res.ok) {
+        showToast('频道已保存');
+        resetChannelForm();
+        await loadChannels();
+      } else {
+        showToast(res.error || '保存失败');
+      }
+    }
+
+    async function deleteChannel(id, name) {
+      if (!confirm('确定删除频道「' + name + '」吗？')) return;
+      const res = await apiJson('/api/channels', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete', id })
+      });
+      if (res.ok) {
+        showToast('已删除频道');
+        await loadChannels();
+      } else {
+        showToast(res.error || '删除失败');
+      }
+    }
+
+    async function importChannels() {
+      const content = document.getElementById('importText').value.trim();
+      const group = document.getElementById('importGroup').value.trim();
+      if (!content) return showToast('请先粘贴导入内容');
+      const res = await apiJson('/api/import', {
+        method: 'POST',
+        body: JSON.stringify({ content, group })
+      });
+      if (res.ok) {
+        showToast('成功导入 ' + res.importedCount + ' 个频道 (' + res.format + ')');
+        document.getElementById('importText').value = '';
+        await loadChannels();
+      } else {
+        showToast(res.error || '导入失败');
+      }
+    }
+
+    function renderChannelList() {
+      const kw = document.getElementById('searchInput').value.trim().toLowerCase();
+      const grp = document.getElementById('groupFilter').value;
+      const filtered = allChannels.filter(ch => {
+        const matchGrp = !grp || ch.group === grp;
+        const matchKw = !kw || ch.name.toLowerCase().includes(kw) || ch.group.toLowerCase().includes(kw);
+        return matchGrp && matchKw;
+      });
+
+      const listEl = document.getElementById('channelList');
+      if (!filtered.length) {
+        listEl.innerHTML = '<div class="ch-sub">暂无匹配频道</div>';
+      } else {
+        listEl.innerHTML = filtered.map(ch => {
+          const badges = (ch.sources || []).map(s => {
+            const cls = s.engine === 'WEB' ? 'web' : (s.engine === 'EXO' ? 'exo' : '');
+            return `<span class="pill ${cls}">${escapeHtml(s.label)} · ${escapeHtml(s.engine)}</span>`;
+          }).join(' ');
+          return `
+            <div class="channel-item">
+              <div class="channel-meta">
+                <div class="channel-title">
+                  <span class="ch-num">#${ch.number}</span>
+                  <span>${escapeHtml(ch.name)}</span>
+                  <span class="pill">${escapeHtml(ch.group)}</span>
+                  ${badges}
+                </div>
+                <div class="ch-sub">${escapeHtml((ch.sources[0] && ch.sources[0].url) || '')}</div>
+              </div>
+              <div class="row">
+                <button class="btn btn-sm btn-primary" onclick="sendRemote('PLAY_ID', '${escapeHtml(ch.id)}')">播放</button>
+                <button class="btn btn-sm" onclick="editChannel('${escapeHtml(ch.id)}')">编辑</button>
+                <button class="btn btn-sm btn-danger" onclick="deleteChannel('${escapeHtml(ch.id)}', '${escapeHtml(ch.name)}')">删除</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      }
+
+      const quickEl = document.getElementById('remoteChannelQuickList');
+      quickEl.innerHTML = allChannels.slice(0, 80).map(ch => `
+        <div class="channel-item">
+          <div class="channel-meta">
+            <div class="channel-title">
+              <span class="ch-num">#${ch.number}</span>
+              <span>${escapeHtml(ch.name)}</span>
+              <span class="pill">${escapeHtml(ch.group)}</span>
+            </div>
+          </div>
+          <button class="btn btn-sm btn-accent" onclick="sendRemote('PLAY_ID', '${escapeHtml(ch.id)}')">点播</button>
+        </div>
+      `).join('');
+    }
+
+    async function loadChannels() {
+      const data = await apiJson('/api/channels');
+      if (!data.ok) return;
+      allChannels = data.channels || [];
+      allGroups = data.groups || [];
+      document.getElementById('channelCountBadge').textContent = allChannels.length + ' 频道';
+
+      const select = document.getElementById('groupFilter');
+      const current = select.value;
+      select.innerHTML = '<option value="">全部分组</option>' +
+        allGroups.map(g => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join('');
+      select.value = current;
+
+      renderChannelList();
+    }
+
+    async function loadSubscription() {
+      const data = await apiJson('/api/subscription');
+      if (!data.ok || !data.config) return;
+      document.getElementById('subUrls').value = (data.config.subscriptions || []).join('\n');
+      document.getElementById('autoRefreshMinutes').value = data.config.autoRefreshMinutes || 0;
+    }
+
+    async function syncSubscriptions() {
+      const urls = document.getElementById('subUrls').value
+        .split(/\r?\n/)
+        .map(s => s.trim())
+        .filter(Boolean);
+      const mins = parseInt(document.getElementById('autoRefreshMinutes').value || '0', 10) || 0;
+      showToast('正在同步远程订阅...');
+      const res = await apiJson('/api/subscription/sync', {
+        method: 'POST',
+        body: JSON.stringify({ subscriptions: urls, autoRefreshMinutes: mins })
+      });
+      const r = res.result || {};
+      const box = document.getElementById('syncResultBox');
+      if (res.ok) {
+        box.textContent = `同步成功：已更新 ${r.subscriptionChannelCount} 个订阅频道，当前总计 ${r.totalChannelCount} 个频道。`;
+        showToast('订阅同步成功');
+        await loadChannels();
+      } else {
+        box.textContent = `同步失败：${r.errorMessage || res.error || '请检查网络或订阅地址'}`;
+        showToast('订阅同步失败');
+      }
+    }
+
+    function resetScriptForm() {
+      document.getElementById('editScriptId').value = '';
+      document.getElementById('scriptName').value = '';
+      document.getElementById('scriptPattern').value = '';
+      document.getElementById('scriptCode').value = '';
+      document.getElementById('scriptEnabled').checked = true;
+    }
+
+    function editScript(id) {
+      const s = allScripts.find(item => item.id === id);
+      if (!s) return;
+      document.getElementById('editScriptId').value = s.id;
+      document.getElementById('scriptName').value = s.name;
+      document.getElementById('scriptPattern').value = s.matchPattern;
+      document.getElementById('scriptCode').value = s.jsCode;
+      document.getElementById('scriptEnabled').checked = !!s.enabled;
+    }
+
+    async function saveScript() {
+      const payload = {
+        action: 'upsert',
+        script: {
+          id: document.getElementById('editScriptId').value.trim(),
+          name: document.getElementById('scriptName').value.trim(),
+          matchPattern: document.getElementById('scriptPattern').value.trim(),
+          jsCode: document.getElementById('scriptCode').value,
+          enabled: document.getElementById('scriptEnabled').checked
+        }
+      };
+      const res = await apiJson('/api/scripts', { method: 'POST', body: JSON.stringify(payload) });
+      if (res.ok) {
+        showToast('脚本已保存并触发热重载');
+        resetScriptForm();
+        await loadScripts();
+      } else {
+        showToast(res.error || '脚本保存失败');
+      }
+    }
+
+    async function toggleScript(id, enabled) {
+      const res = await apiJson('/api/scripts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'toggle', id, enabled })
+      });
+      if (res.ok) {
+        showToast(enabled ? '已启用并热重载' : '已禁用并热重载');
+        await loadScripts();
+      }
+    }
+
+    async function deleteScript(id, name) {
+      if (!confirm('确定删除脚本「' + name + '」吗？')) return;
+      const res = await apiJson('/api/scripts', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'delete', id })
+      });
+      if (res.ok) {
+        showToast('脚本已删除');
+        await loadScripts();
+      }
+    }
+
+    async function loadScripts() {
+      const data = await apiJson('/api/scripts');
+      if (!data.ok) return;
+      allScripts = data.scripts || [];
+      const el = document.getElementById('scriptList');
+      if (!allScripts.length) {
+        el.innerHTML = '<div class="ch-sub">暂无用户脚本，网页播放将自动使用内置通用全屏劫持脚本。</div>';
+        return;
+      }
+      el.innerHTML = allScripts.map(s => `
+        <div class="channel-item">
+          <div class="channel-meta">
+            <div class="channel-title">
+              <span>${escapeHtml(s.name)}</span>
+              <span class="pill">${escapeHtml(s.matchPattern)}</span>
+              <span class="pill ${s.enabled ? 'exo' : ''}">${s.enabled ? '已启用' : '已停用'}</span>
+            </div>
+            <div class="ch-sub">${escapeHtml((s.jsCode || '').slice(0, 90))}</div>
+          </div>
+          <div class="row">
+            <button class="btn btn-sm" onclick="toggleScript('${escapeHtml(s.id)}', ${!s.enabled})">${s.enabled ? '停用' : '启用'}</button>
+            <button class="btn btn-sm btn-accent" onclick="editScript('${escapeHtml(s.id)}')">编辑</button>
+            <button class="btn btn-sm btn-danger" onclick="deleteScript('${escapeHtml(s.id)}', '${escapeHtml(s.name)}')">删除</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function sendRemote(command, channelId = '') {
+      const res = await apiJson('/api/remote', {
+        method: 'POST',
+        body: JSON.stringify({ command, channelId })
+      });
+      if (res.ok) {
+        showToast('已发送遥控指令：' + command);
+      } else {
+        showToast(res.error || '指令发送失败');
+      }
+    }
+
+    resetChannelForm();
+    loadChannels();
+    loadSubscription();
+    loadScripts();
+  </script>
+</body>
+</html>

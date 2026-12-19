@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="tivi_bg_dark">#FF0B1320</color>
+    <color name="tivi_surface_dark">#FF131D2E</color>
+    <color name="tivi_accent_cyan">#FF00E5FF</color>
+    <color name="tivi_text_primary">#FFF4F7FB</color>
+    <color name="tivi_text_secondary">#FF9FB0C7</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

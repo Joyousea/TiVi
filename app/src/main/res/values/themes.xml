@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <style name="Theme.TiviAutoPro" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:windowBackground">@color/tivi_bg_dark</item>
+        <item name="android:colorBackground">@color/tivi_bg_dark</item>
+        <item name="colorPrimary">@color/tivi_accent_cyan</item>
+        <item name="colorPrimaryDark">@color/tivi_bg_dark</item>
+        <item name="colorAccent">@color/tivi_accent_cyan</item>
+    </style>
+
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "TiviAuto Pro",
+  "description": "Flagship Android TV and mobile live streaming player with dual ExoPlayer and WebView engines, multi-line channel aggregation, and LAN management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
