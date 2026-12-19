@@ -15,10 +15,14 @@ import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.net.BindException
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.HashMap
 import java.util.Locale
 
 class LocalWebServer(
@@ -37,12 +41,18 @@ class LocalWebServer(
         fun onRemotePlayChannel(channelId: String)
     }
 
-    private val appContext = context.applicationContext
+    private val appContext = context.applicationContext ?: context
     private val mainHandler = Handler(Looper.getMainLooper())
     private val gson: Gson = GsonBuilder().create()
 
     var boundPort: Int = port
         private set
+
+    init {
+        val baseDir = context.cacheDir ?: File(System.getProperty("java.io.tmpdir") ?: ".")
+        val tempDir = File(baseDir, "nanohttpd_tmp")
+        setTempFileManagerFactory(AppCacheTempFileManagerFactory(tempDir))
+    }
 
     override fun start() {
         start(SOCKET_READ_TIMEOUT, false)
@@ -71,6 +81,12 @@ class LocalWebServer(
                 }
                 session.method == Method.POST && uri == "/api/import" -> {
                     handlePostImport(session)
+                }
+                session.method == Method.POST && uri == "/api/import/text" -> {
+                    handlePostImportText(session)
+                }
+                session.method == Method.POST && uri == "/api/import/url" -> {
+                    handlePostImportUrl(session)
                 }
                 session.method == Method.GET && uri == "/api/export/txt" -> {
                     handleExportTxt(session)
@@ -247,6 +263,78 @@ class LocalWebServer(
                 "importedCount" to importedCount,
                 "format" to if (isM3u) "m3u" else "tvauto"
             )
+        )
+    }
+
+    private fun handlePostImportText(session: IHTTPSession): Response {
+        val rawBody = readJsonBody(session)
+        if (rawBody.isBlank()) {
+            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+        }
+        val req = runCatching { gson.fromJson(rawBody, ImportTextRequest::class.java) }.getOrNull()
+            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        val content = req.content.orEmpty()
+        if (content.isBlank()) {
+            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "导入内容不能为空"))
+        }
+        val group = req.group?.trim()?.ifBlank { null } ?: Repository.GROUP_CUSTOM
+        val replace = req.replace ?: false
+        val (channels, sources) = runBlocking(Dispatchers.IO) {
+            repository.importMixedPlaylist(
+                rawContent = content,
+                defaultGroup = group,
+                replaceExistingCustom = replace
+            )
+        }
+        return jsonResponse(
+            Response.Status.OK,
+            mapOf(
+                "ok" to (channels > 0),
+                "channels" to channels,
+                "sources" to sources
+            )
+        )
+    }
+
+    private fun handlePostImportUrl(session: IHTTPSession): Response {
+        val rawBody = readJsonBody(session)
+        if (rawBody.isBlank()) {
+            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "请求体不能为空"))
+        }
+        val req = runCatching { gson.fromJson(rawBody, ImportUrlRequest::class.java) }.getOrNull()
+            ?: return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "JSON 格式错误"))
+        val url = req.url?.trim().orEmpty()
+        if (url.isBlank()) {
+            return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "订阅链接不能为空"))
+        }
+        val group = req.group?.trim()?.ifBlank { null } ?: Repository.GROUP_CUSTOM
+        val subscribe = req.subscribe ?: true
+        val outcome = runBlocking(Dispatchers.IO) {
+            runCatching {
+                repository.importFromUrl(
+                    playlistUrl = url,
+                    defaultGroup = group,
+                    saveAsSubscription = subscribe
+                )
+            }
+        }
+        return outcome.fold(
+            onSuccess = { (channels, sources) ->
+                jsonResponse(
+                    Response.Status.OK,
+                    mapOf(
+                        "ok" to (channels > 0),
+                        "channels" to channels,
+                        "sources" to sources
+                    )
+                )
+            },
+            onFailure = { err ->
+                jsonResponse(
+                    Response.Status.BAD_REQUEST,
+                    mapOf("ok" to false, "error" to (err.message ?: "远程链接导入失败"))
+                )
+            }
         )
     }
 
@@ -440,6 +528,22 @@ class LocalWebServer(
         }
     }
 
+    private fun readJsonBody(session: IHTTPSession): String {
+        val files = HashMap<String, String>()
+        session.parseBody(files)
+        val postData = files["postData"].orEmpty()
+        if (postData.isNotEmpty()) {
+            val candidate = if (postData.length in 1..1024 && !postData.trimStart().startsWith("{")) {
+                runCatching { File(postData) }.getOrNull()
+            } else null
+            if (candidate != null && candidate.exists() && candidate.isFile) {
+                return candidate.readText(Charsets.UTF_8)
+            }
+            return postData
+        }
+        return readUtf8Body(session)
+    }
+
     private fun readUtf8Body(session: IHTTPSession): String {
         val contentLengthHeader = session.headers["content-length"]?.toIntOrNull()
         val isChunked = session.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
@@ -535,6 +639,54 @@ class LocalWebServer(
         val content: String? = null,
         val group: String? = null
     )
+
+    private data class ImportTextRequest(
+        val content: String? = null,
+        val group: String? = null,
+        val replace: Boolean? = false
+    )
+
+    private data class ImportUrlRequest(
+        val url: String? = null,
+        val group: String? = null,
+        val subscribe: Boolean? = true
+    )
+
+    private class AppCacheTempFileManagerFactory(private val tempRoot: File) : TempFileManagerFactory {
+        override fun create(): TempFileManager = AppCacheTempFileManager(tempRoot)
+    }
+
+    private class AppCacheTempFileManager(private val tempRoot: File) : TempFileManager {
+        private val tempFiles = mutableListOf<TempFile>()
+
+        override fun clear() {
+            tempFiles.forEach { runCatching { it.delete() } }
+            tempFiles.clear()
+        }
+
+        override fun createTempFile(filenameHint: String?): TempFile {
+            if (!tempRoot.exists()) tempRoot.mkdirs()
+            val file = File.createTempFile("tivi_upload_", ".tmp", tempRoot)
+            val tempFile = AppCacheTempFile(file)
+            tempFiles.add(tempFile)
+            return tempFile
+        }
+    }
+
+    private class AppCacheTempFile(private val file: File) : TempFile {
+        private val out = FileOutputStream(file)
+
+        override fun delete() {
+            runCatching { out.close() }
+            if (!file.delete() && file.exists()) {
+                file.deleteOnExit()
+            }
+        }
+
+        override fun getName(): String = file.absolutePath
+
+        override fun open(): OutputStream = out
+    }
 
     private data class ScriptPayload(
         val id: String? = null,

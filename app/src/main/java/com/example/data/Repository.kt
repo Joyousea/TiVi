@@ -34,6 +34,10 @@ class Repository private constructor(private val appContext: Context) {
         .writeTimeout(SUB_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(true).build()
     private val probeHttpClient: OkHttpClient = buildPermissiveProbeClient()
+    private val permissivePlaylistClient: OkHttpClient = probeHttpClient.newBuilder()
+        .connectTimeout(SUB_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(SUB_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .writeTimeout(SUB_READ_TIMEOUT_SEC, TimeUnit.SECONDS).build()
     private val epgHttpClient: OkHttpClient = httpClient.newBuilder().connectTimeout(6, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
     private val epgProgramsMap = ConcurrentHashMap<String, List<EpgProgram>>()
 
@@ -213,6 +217,69 @@ class Repository private constructor(private val appContext: Context) {
         return parsed.size
     }
 
+    suspend fun importMixedPlaylist(
+        rawContent: String,
+        defaultGroup: String = GROUP_CUSTOM,
+        replaceExistingCustom: Boolean = false
+    ): Pair<Int, Int> {
+        ensureInitialized()
+        val fallbackGroup = defaultGroup.trim().ifBlank { GROUP_CUSTOM }
+        val parsed = parseMixedPlaylist(rawContent, fallbackGroup)
+        if (parsed.isEmpty()) return 0 to 0
+        val totalLines = parsed.sumOf { it.sources.size }
+        mutex.withLock {
+            if (replaceExistingCustom) channelsCache.removeAll { it.sourceType == SourceType.CUSTOM }
+            for (incoming in parsed) {
+                val key = normalizeChannelMatchKey(incoming.name)
+                val idx = channelsCache.indexOfFirst { it.sourceType == SourceType.CUSTOM && normalizeChannelMatchKey(it.name) == key }
+                if (idx >= 0) {
+                    val existing = channelsCache[idx]
+                    val merged = existing.sources.map { it.copy() }.toMutableList().also { appendUniqueSources(it, incoming.sources) }
+                    val mergedGroup = if (existing.group == fallbackGroup && incoming.group != fallbackGroup) incoming.group else existing.group
+                    channelsCache[idx] = existing.copy(
+                        group = mergedGroup,
+                        logo = existing.logo.ifBlank { incoming.logo },
+                        tvgId = existing.tvgId.ifBlank { incoming.tvgId },
+                        sources = merged
+                    )
+                } else channelsCache.add(incoming.deepCopy())
+            }
+            val sorted = sortChannelsByGroupPriority(channelsCache)
+            channelsCache.clear(); channelsCache.addAll(sorted)
+            commitChannelsLocked()
+        }
+        return parsed.size to totalLines
+    }
+
+    suspend fun importFromUrl(
+        playlistUrl: String,
+        defaultGroup: String = GROUP_CUSTOM,
+        saveAsSubscription: Boolean = true
+    ): Pair<Int, Int> {
+        val cleanUrl = cleanStreamUrl(playlistUrl)
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+            throw IllegalArgumentException("无效播放列表链接: $cleanUrl")
+        }
+        ensureInitialized()
+        if (saveAsSubscription) {
+            mutex.withLock {
+                val updatedSubs = LinkedHashSet(configCache.subscriptions).apply { add(cleanUrl) }.toList()
+                configCache = configCache.copy(subscriptions = updatedSubs)
+                withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
+            }
+            val syncRes = syncSubscriptions()
+            if (!syncRes.success) throw IllegalStateException(syncRes.errorMessage ?: "订阅同步失败")
+            val sourceTotal = mutex.withLock {
+                channelsCache.filter { it.sourceType == SourceType.SUBSCRIPTION }.sumOf { it.sources.size }
+            }
+            return syncRes.subscriptionChannelCount to sourceTotal
+        }
+        val rawText = withContext(Dispatchers.IO) {
+            fetchRawTextWithMirrorFallback(cleanUrl, AtomicReference(null))
+        }
+        return importMixedPlaylist(rawText, defaultGroup = defaultGroup, replaceExistingCustom = false)
+    }
+
     suspend fun exportTvAutoText(onlyWebOrCustom: Boolean = false): String {
         ensureInitialized()
         val snapshot = mutex.withLock {
@@ -355,17 +422,19 @@ class Repository private constructor(private val appContext: Context) {
     private suspend fun ensureInitialized() { if (!initialized) initialize() }
     private suspend fun commitChannelsLocked() { withContext(Dispatchers.IO) { persistChannelsLocked() }; emitChannelsLocked() }
 
-    private fun fetchSubscriptionWithMirrorFallback(rawUrl: String, preferredMirror: AtomicReference<String?>): Pair<String, String> {
-        val cleanUrl = cleanStreamUrl(rawUrl)
-        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) throw IllegalArgumentException("无效订阅协议: $cleanUrl")
-        val candidates: List<Triple<String, String?, String>> = if (!isGitHubRawUrl(cleanUrl)) listOf(Triple(cleanUrl, null, "direct"))
+    private fun buildFetchCandidates(cleanUrl: String, preferredMirror: AtomicReference<String?>): List<Triple<String, String?, String>> =
+        if (!isGitHubRawUrl(cleanUrl)) listOf(Triple(cleanUrl, null, "direct"))
         else buildList<Triple<String, String?, String>> {
             preferredMirror.get()?.takeIf { it.isNotBlank() }?.let { add(Triple(buildMirrorUrl(it, cleanUrl), it, it)) }
             add(Triple(cleanUrl, null, "direct"))
             GITHUB_MIRROR_HOSTS.filter { it != preferredMirror.get() }.forEach { add(Triple(buildMirrorUrl(it, cleanUrl), it, it)) }
         }
+
+    private fun fetchSubscriptionWithMirrorFallback(rawUrl: String, preferredMirror: AtomicReference<String?>): Pair<String, String> {
+        val cleanUrl = cleanStreamUrl(rawUrl)
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) throw IllegalArgumentException("无效订阅协议: $cleanUrl")
         var lastEx: Exception? = null
-        for ((reqUrl, mirrorHost, label) in candidates) try {
+        for ((reqUrl, mirrorHost, label) in buildFetchCandidates(cleanUrl, preferredMirror)) try {
             val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_FETCH_USER_AGENT).header("Accept", "*/*").get().build()
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
@@ -376,6 +445,23 @@ class Repository private constructor(private val appContext: Context) {
             }
         } catch (e: Exception) { lastEx = e }
         throw lastEx ?: IllegalStateException("订阅拉取失败: $cleanUrl")
+    }
+
+    private fun fetchRawTextWithMirrorFallback(rawUrl: String, preferredMirror: AtomicReference<String?>): String {
+        val cleanUrl = cleanStreamUrl(rawUrl)
+        if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) throw IllegalArgumentException("无效链接协议: $cleanUrl")
+        var lastEx: Exception? = null
+        for ((reqUrl, mirrorHost, label) in buildFetchCandidates(cleanUrl, preferredMirror)) try {
+            val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_BROWSER_UA).header("Accept", "*/*").get().build()
+            permissivePlaylistClient.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
+                val body = res.body?.string().orEmpty()
+                if (body.isBlank()) { lastEx = IllegalStateException("响应内容为空: $label"); return@use }
+                if (mirrorHost != null) preferredMirror.set(mirrorHost)
+                return body
+            }
+        } catch (e: Exception) { lastEx = e }
+        throw lastEx ?: IllegalStateException("远程列表拉取失败: $cleanUrl")
     }
 
     @Suppress("UNCHECKED_CAST", "USELESS_CAST")
@@ -530,8 +616,8 @@ class Repository private constructor(private val appContext: Context) {
         val GITHUB_MIRROR_HOSTS = listOf("gh-proxy.com", "ghproxy.net", "$MIRROR_PREFIX_3$MIRROR_DOMAIN_3")
 
         const val GROUP_HK_TW = "港台频道"; const val GROUP_TAIWAN = "台湾频道"; const val OFFICIAL_WEB_GROUP = "官方网页"
-        const val GROUP_LOCAL = "地方频道"; const val GROUP_INTERNATIONAL = "国际频道"; const val DEFAULT_STREAM_GROUP = "默认频道"
-        const val DEFAULT_WEB_GROUP = "网页直播"; const val DEFAULT_AUTO_REFRESH_MINUTES = 360
+        const val GROUP_CUSTOM = "自定义源"; const val GROUP_LOCAL = "地方频道"; const val GROUP_INTERNATIONAL = "国际频道"
+        const val DEFAULT_STREAM_GROUP = "默认频道"; const val DEFAULT_WEB_GROUP = "网页直播"; const val DEFAULT_AUTO_REFRESH_MINUTES = 360
         private val BUILTIN_SUBSCRIPTION_GROUP_WHITELIST = setOf(GROUP_HK_TW, GROUP_TAIWAN, OFFICIAL_WEB_GROUP, GROUP_LOCAL, GROUP_INTERNATIONAL)
 
         private const val SUB_CONNECT_TIMEOUT_SEC = 3L; private const val SUB_READ_TIMEOUT_SEC = 6L
@@ -544,6 +630,8 @@ class Repository private constructor(private val appContext: Context) {
 
         private val EXTINF_ATTR_REGEX = Regex("""([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"""")
         private val TVAUTO_PAIR_REGEX = Regex(""""((?:[^"\\]|\\.)*)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*;?""")
+        private val MULTI_URL_SPLIT_REGEX = Regex("#(?=https?://)")
+        private val STREAM_PORT_REGEX = Regex(""":(1935|4022|5140|8000|8080|8081|8088|8090|8888|9000|9999)(/|\?|$)""")
         private val CHANNEL_KEY_STRIP_REGEX = Regex("""[\s\-_—–]+""")
         private val XMLTV_TZ_REGEX = Regex("""([+-])(\d{2}):?(\d{2})""")
         private val CHANNEL_LIST_TYPE = TypeToken.getParameterized(List::class.java, Channel::class.java).type
@@ -584,8 +672,17 @@ class Repository private constructor(private val appContext: Context) {
             }
         }
 
-        fun sortChannelsByGroupPriority(channels: List<Channel>): List<Channel> = channels.sortedBy {
-            when (it.group.trim()) { GROUP_HK_TW -> 0; GROUP_TAIWAN -> 1; OFFICIAL_WEB_GROUP -> 2; GROUP_LOCAL -> 3; GROUP_INTERNATIONAL -> 4; else -> 5 }
+        fun sortChannelsByGroupPriority(channels: List<Channel>): List<Channel> = channels.sortedBy { ch ->
+            val g = ch.group.trim()
+            when {
+                g == GROUP_HK_TW -> 0
+                g == GROUP_TAIWAN -> 1
+                g == OFFICIAL_WEB_GROUP -> 2
+                g == GROUP_CUSTOM || (ch.sourceType == SourceType.CUSTOM && g != GROUP_LOCAL && g != GROUP_INTERNATIONAL) -> 3
+                g == GROUP_LOCAL -> 4
+                g == GROUP_INTERNATIONAL -> 5
+                else -> 6
+            }
         }
 
         fun deduplicateSourcesByUrl(sources: List<StreamSource>): MutableList<StreamSource> {
@@ -652,6 +749,113 @@ class Repository private constructor(private val appContext: Context) {
                 val key = normalizeChannelMatchKey(name); val existing = aggregated[key]
                 if (existing != null) { if (existing.sources.none { it.url.trim() == url }) existing.sources.add(StreamSource(url, EngineType.WEB, label = "线路${existing.sources.size + 1}")) }
                 else aggregated[key] = Channel(deterministicChannelId(sourceType, key), name, group.trim().ifBlank { DEFAULT_WEB_GROUP }, "", mutableListOf(StreamSource(url, EngineType.WEB, label = "线路1")), sourceType)
+            }
+            return aggregated.values.toList()
+        }
+
+        fun inferEngineType(rawUrl: String): EngineType {
+            val lower = cleanStreamUrl(rawUrl).lowercase()
+            return if (
+                lower.startsWith("rtmp://") || lower.startsWith("rtsp://") ||
+                lower.contains(".m3u8") || lower.contains(".flv") || lower.contains(".mp4") ||
+                lower.contains(".ts") || lower.contains(".mpd") ||
+                lower.contains("/hls/") || lower.contains("/rtp/") || lower.contains("/udp/") ||
+                STREAM_PORT_REGEX.containsMatchIn(lower)
+            ) EngineType.EXO else EngineType.WEB
+        }
+
+        private fun isSupportedPlaylistUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            return lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("rtmp://") || lower.startsWith("rtsp://")
+        }
+
+        fun parseMixedPlaylist(rawContent: String, defaultGroup: String = GROUP_CUSTOM): List<Channel> {
+            val content = rawContent.removePrefix("\uFEFF"); if (content.isBlank()) return emptyList()
+            val fallbackGroup = defaultGroup.trim().ifBlank { GROUP_CUSTOM }
+            val aggregated = LinkedHashMap<String, Channel>()
+            var currentTxtGroup = fallbackGroup
+            var pName: String? = null; var pGroup: String? = null; var pLogo: String? = null
+            var pUa: String? = null; var pRef: String? = null; var pTvgId: String? = null
+
+            fun resetPending() { pName = null; pGroup = null; pLogo = null; pUa = null; pRef = null; pTvgId = null }
+
+            fun addEntry(name: String, group: String, rawUrls: String, logo: String = "", ua: String = "", ref: String = "", tvgId: String = "") {
+                val cleanName = name.trim(); if (cleanName.isBlank()) return
+                val urls = rawUrls.split(MULTI_URL_SPLIT_REGEX).map { cleanStreamUrl(it) }.filter { it.isNotBlank() && isSupportedPlaylistUrl(it) }
+                if (urls.isEmpty()) return
+                val key = normalizeChannelMatchKey(cleanName)
+                val resolvedGroup = group.trim().ifBlank { fallbackGroup }
+                val existing = aggregated[key]
+                if (existing != null) {
+                    urls.forEach { u ->
+                        if (existing.sources.none { it.url.trim() == u }) {
+                            existing.sources.add(StreamSource(u, inferEngineType(u), ua, ref, "线路${existing.sources.size + 1}"))
+                        }
+                    }
+                    val newLogo = existing.logo.ifBlank { logo }
+                    val newTvgId = existing.tvgId.ifBlank { tvgId }
+                    val newGroup = if (existing.group == fallbackGroup && resolvedGroup != fallbackGroup) resolvedGroup else existing.group
+                    if (newLogo != existing.logo || newGroup != existing.group || newTvgId != existing.tvgId) {
+                        aggregated[key] = existing.copy(logo = newLogo, group = newGroup, tvgId = newTvgId)
+                    }
+                } else {
+                    val srcList = deduplicateSourcesByUrl(urls.mapIndexed { i, u ->
+                        StreamSource(u, inferEngineType(u), ua, ref, "线路${i + 1}")
+                    })
+                    aggregated[key] = Channel(deterministicChannelId(SourceType.CUSTOM, key), cleanName, resolvedGroup, logo, srcList, SourceType.CUSTOM, tvgId)
+                }
+            }
+
+            for (rawLine in content.lineSequence()) {
+                val line = rawLine.trim(); if (line.isEmpty()) continue
+                when {
+                    line.startsWith("#EXTM3U", true) -> continue
+                    line.startsWith("#EXTINF:", true) -> {
+                        val body = line.substringAfter(":", ""); val split = findCommaOutsideQuotes(body)
+                        val attrs = EXTINF_ATTR_REGEX.findAll(if (split >= 0) body.substring(0, split) else body).associate { it.groupValues[1].lowercase() to it.groupValues[2].trim() }
+                        pName = (if (split >= 0) body.substring(split + 1).trim() else "").ifBlank { attrs["tvg-name"].orEmpty() }
+                        pGroup = attrs["group-title"]?.takeIf { it.isNotBlank() }
+                        pLogo = attrs["tvg-logo"]; pTvgId = attrs["tvg-id"]
+                        pUa = attrs["user-agent"] ?: attrs["http-user-agent"]
+                        pRef = attrs["referer"] ?: attrs["http-referer"] ?: attrs["http-referrer"]
+                    }
+                    line.startsWith("#EXTGRP:", true) -> line.substringAfter(":", "").trim().takeIf { it.isNotBlank() && pGroup.isNullOrBlank() }?.let { pGroup = it }
+                    line.startsWith("#EXTVLCOPT:", true) -> {
+                        val opt = line.substringAfter(":", "").trim()
+                        if (opt.startsWith("http-user-agent=", true)) pUa = opt.substringAfter("=").trim()
+                        else if (opt.startsWith("http-referrer=", true) || opt.startsWith("http-referer=", true)) pRef = opt.substringAfter("=").trim()
+                    }
+                    line.startsWith("#") -> continue
+                    line.contains(",#genre#", true) -> {
+                        line.substringBefore(",").trim().takeIf { it.isNotBlank() }?.let { currentTxtGroup = it }
+                        resetPending()
+                    }
+                    pName != null -> {
+                        addEntry(
+                            name = pName.orEmpty(),
+                            group = pGroup ?: fallbackGroup,
+                            rawUrls = line,
+                            logo = pLogo?.trim().orEmpty(),
+                            ua = pUa?.trim().orEmpty(),
+                            ref = pRef?.trim().orEmpty(),
+                            tvgId = pTvgId?.trim().orEmpty()
+                        )
+                        resetPending()
+                    }
+                    else -> {
+                        val quotedMatches = TVAUTO_PAIR_REGEX.findAll(line).toList()
+                        if (quotedMatches.isNotEmpty()) {
+                            quotedMatches.forEach { m ->
+                                addEntry(unescapeTvAutoField(m.groupValues[1]), currentTxtGroup, unescapeTvAutoField(m.groupValues[2]))
+                            }
+                        } else {
+                            val commaIdx = line.indexOf(',')
+                            if (commaIdx > 0 && commaIdx < line.lastIndex) {
+                                addEntry(line.substring(0, commaIdx), currentTxtGroup, line.substring(commaIdx + 1))
+                            }
+                        }
+                    }
+                }
             }
             return aggregated.values.toList()
         }

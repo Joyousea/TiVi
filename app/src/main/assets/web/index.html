@@ -365,22 +365,49 @@
 
       <div class="card">
         <div class="card-header">
-          <h2 class="card-title">批量导入 / 导出（#EXTM3U 与 TVAuto 6.0 格式）</h2>
+          <h2 class="card-title">直播源极速导入中心（M3U / M3U8 / TXT 混合）</h2>
           <div class="row">
             <a class="btn btn-sm btn-accent" href="/api/export/txt" download>导出 TXT</a>
             <a class="btn btn-sm btn-accent" href="/api/export/m3u" download>导出 M3U</a>
           </div>
         </div>
-        <div class="field">
-          <label>粘贴 #EXTM3U 内容或 TVAuto "频道名称","频道地址"; 文本</label>
-          <textarea id="importText" placeholder='"CCTV-1 综合","https://cctv.com";'></textarea>
-        </div>
-        <div class="row">
-          <div class="field" style="margin-bottom: 0;">
-            <input id="importGroup" placeholder="TVAuto 默认分组（可选，默认 网页直播）" />
+
+        <div class="source-box">
+          <div class="field" style="margin-bottom: 6px;">
+            <label>方式一：选择本地文件（.m3u / .m3u8 / .txt，自动防乱码 UTF-8 → GB18030）</label>
+            <input id="importFileInput" type="file" accept=".m3u,.m3u8,.txt" />
           </div>
-          <button class="btn btn-primary" type="button" onclick="importChannels()">立即导入</button>
+          <div class="field">
+            <label>方式二：直接粘贴源码（支持 #EXTM3U、TVAuto 引号分号、以及 频道名,网址 / #genre#）</label>
+            <textarea id="importText" placeholder='#EXTM3U&#10;#EXTINF:-1 group-title="卫视",湖南卫视&#10;https://example.com/1.m3u8#https://example.com/2.m3u8&#10;&#10;影视,#genre#&#10;CCTV-6 电影,https://example.com/cctv6.m3u8'></textarea>
+          </div>
+          <div class="row" style="justify-content: space-between; align-items: center;">
+            <div class="field" style="margin-bottom: 0; max-width: 240px;">
+              <input id="importGroup" placeholder="默认分组（留空为 自定义源）" />
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
+              <input type="checkbox" id="importReplaceToggle" style="width:auto;" />
+              覆盖替换现有自定义源
+            </label>
+            <button class="btn btn-primary" type="button" onclick="importChannelsText()">立即导入文本</button>
+          </div>
         </div>
+
+        <div class="source-box" style="margin-bottom: 8px;">
+          <div class="field">
+            <label>方式三：在线订阅链接一键导入（支持 M3U / M3U8 / TXT 远程链接）</label>
+            <input id="importUrlInput" placeholder="https://raw.githubusercontent.com/.../playlist.m3u" />
+          </div>
+          <div class="row" style="justify-content: space-between; align-items: center;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
+              <input type="checkbox" id="importSubscribeCheck" checked style="width:auto;" />
+              同时加入后台自动同步订阅
+            </label>
+            <button class="btn btn-primary" type="button" onclick="importChannelsByUrl()">一键拉取导入</button>
+          </div>
+        </div>
+
+        <div id="importStatusBox" class="ch-sub"></div>
       </div>
 
       <div class="card">
@@ -630,21 +657,98 @@
       }
     }
 
-    async function importChannels() {
+    function setImportStatus(msg, type = 'info') {
+      const box = document.getElementById('importStatusBox');
+      if (!box) return;
+      box.textContent = msg;
+      box.style.color = type === 'ok' ? 'var(--success)' : (type === 'err' ? 'var(--danger)' : 'var(--muted)');
+    }
+
+    document.getElementById('importFileInput').addEventListener('change', (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const buffer = reader.result;
+        let text = '';
+        let encoding = 'UTF-8';
+        try {
+          text = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+        } catch (e) {
+          encoding = 'GB18030';
+          text = new TextDecoder('gb18030').decode(buffer);
+        }
+        document.getElementById('importText').value = text.replace(/^\uFEFF/, '');
+        setImportStatus('已读取文件「' + file.name + '」（' + encoding + ' 解码，' + text.length + ' 字符），请点击“立即导入文本”。', 'ok');
+        showToast('文件已读取（' + encoding + '）');
+      };
+      reader.onerror = () => {
+        setImportStatus('文件读取失败，请重试。', 'err');
+        showToast('文件读取失败');
+      };
+      reader.readAsArrayBuffer(file);
+    });
+
+    async function importChannelsText() {
       const content = document.getElementById('importText').value.trim();
-      const group = document.getElementById('importGroup').value.trim();
-      if (!content) return showToast('请先粘贴导入内容');
-      const res = await apiJson('/api/import', {
-        method: 'POST',
-        body: JSON.stringify({ content, group })
-      });
-      if (res.ok) {
-        showToast('成功导入 ' + res.importedCount + ' 个频道 (' + res.format + ')');
-        document.getElementById('importText').value = '';
-        await loadChannels();
-      } else {
-        showToast(res.error || '导入失败');
+      const group = document.getElementById('importGroup').value.trim() || '自定义源';
+      const replace = document.getElementById('importReplaceToggle').checked;
+      if (!content) return showToast('请先选择文件或粘贴导入内容');
+      setImportStatus('正在解析并导入直播源...', 'info');
+      try {
+        const res = await apiJson('/api/import/text', {
+          method: 'POST',
+          body: JSON.stringify({ content, group, replace })
+        });
+        if (res.ok) {
+          const msg = '导入成功：共 ' + res.channels + ' 个频道，' + res.sources + ' 条线路。';
+          setImportStatus(msg, 'ok');
+          showToast(msg);
+          document.getElementById('importText').value = '';
+          document.getElementById('importFileInput').value = '';
+          await loadChannels();
+        } else {
+          const errMsg = res.error || '未检测到有效频道条目';
+          setImportStatus('导入失败：' + errMsg, 'err');
+          showToast(errMsg);
+        }
+      } catch (e) {
+        setImportStatus('导入请求异常：' + e.message, 'err');
+        showToast('导入请求失败');
       }
+    }
+
+    async function importChannelsByUrl() {
+      const url = document.getElementById('importUrlInput').value.trim();
+      const group = document.getElementById('importGroup').value.trim() || '自定义源';
+      const subscribe = document.getElementById('importSubscribeCheck').checked;
+      if (!url) return showToast('请先输入远程订阅链接');
+      setImportStatus('正在拉取远程直播源并聚合...', 'info');
+      try {
+        const res = await apiJson('/api/import/url', {
+          method: 'POST',
+          body: JSON.stringify({ url, group, subscribe })
+        });
+        if (res.ok) {
+          const msg = '在线导入成功：共 ' + res.channels + ' 个频道，' + res.sources + ' 条线路。';
+          setImportStatus(msg, 'ok');
+          showToast(msg);
+          document.getElementById('importUrlInput').value = '';
+          await loadChannels();
+          if (subscribe) await loadSubscription();
+        } else {
+          const errMsg = res.error || '远程拉取失败';
+          setImportStatus('在线导入失败：' + errMsg, 'err');
+          showToast(errMsg);
+        }
+      } catch (e) {
+        setImportStatus('在线导入请求异常：' + e.message, 'err');
+        showToast('在线导入请求失败');
+      }
+    }
+
+    async function importChannels() {
+      return importChannelsText();
     }
 
     function renderChannelList() {
