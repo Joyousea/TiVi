@@ -98,10 +98,16 @@ class RepositoryTest {
         assertEquals(EngineType.EXO, guangzhou.sources.first().engine)
 
         val officialWebChannels = channels.filter { it.group == Repository.OFFICIAL_WEB_GROUP }
-        assertTrue(officialWebChannels.size >= 25)
+        val streamChannels = channels.filter { it.sourceType == SourceType.SUBSCRIPTION }
+        assertEquals(74, officialWebChannels.size)
         assertTrue(officialWebChannels.all { it.sources.all { src -> src.engine == EngineType.WEB } })
+        assertTrue(streamChannels.all { it.sources.all { src -> src.engine == EngineType.EXO } })
+        assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
         val jstv = officialWebChannels.firstOrNull { it.name == "江苏卫视" }
+        val jstvOfficial = officialWebChannels.firstOrNull { it.name == "江苏卫视（官网）" }
         assertNotNull(jstv)
-        assertEquals(2, jstv!!.sources.size)
+        assertNotNull(jstvOfficial)
+        assertEquals(1, jstv!!.sources.size)
+        assertEquals(1, jstvOfficial!!.sources.size)
     }
 }

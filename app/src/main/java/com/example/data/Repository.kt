@@ -549,104 +549,48 @@ class Repository private constructor(private val appContext: Context) {
     }
 
     private fun buildDefaultChannelsFromAssets(): List<Channel> {
-        val m3uText = runCatching {
-            appContext.assets.open(DEFAULT_M3U_ASSET)
+        val m3uChannels = runCatching {
+            val m3uText = appContext.assets.open(DEFAULT_M3U_ASSET)
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
-        }.getOrDefault("")
+            parseM3u(m3uText, SourceType.SUBSCRIPTION)
+        }.getOrDefault(emptyList())
 
-        val tvAutoText = runCatching {
-            appContext.assets.open(DEFAULT_TVAUTO_ASSET)
+        val webChannels = runCatching {
+            val tvAutoText = appContext.assets.open(DEFAULT_TVAUTO_ASSET)
                 .bufferedReader(Charsets.UTF_8)
                 .use { it.readText() }
-        }.getOrDefault("")
-
-        val m3uChannels = parseM3u(m3uText, SourceType.SUBSCRIPTION)
-        val webChannels = parseTvAutoFormat(
-            rawContent = tvAutoText,
-            group = OFFICIAL_WEB_GROUP,
-            sourceType = SourceType.CUSTOM
-        ).ifEmpty { createBuiltInWebChannels() }
-
-        val mergedByName = LinkedHashMap<String, Channel>()
-
-        for (channel in m3uChannels) {
-            val key = channel.name.trim()
-            val existing = mergedByName[key]
-            if (existing != null) {
-                mergeSourcesIntoChannel(existing, channel.sources)
-            } else {
-                mergedByName[key] = channel.deepCopy()
-            }
-        }
-
-        for (webChannel in webChannels) {
-            val key = webChannel.name.trim()
-            val existing = mergedByName[key]
-            if (existing != null) {
-                mergeSourcesIntoChannel(existing, webChannel.sources)
-            } else {
-                mergedByName[key] = webChannel.deepCopy()
-            }
-        }
-
-        return mergedByName.values.toList()
-    }
-
-    private fun mergeSourcesIntoChannel(target: Channel, incoming: List<StreamSource>) {
-        for (src in incoming) {
-            val exists = target.sources.any { it.url == src.url && it.engine == src.engine }
-            if (!exists) {
-                target.sources.add(src.copy(label = "线路${target.sources.size + 1}"))
-            }
-        }
-    }
-
-    private fun createBuiltInWebChannels(): List<Channel> {
-        return listOf(
-            Channel(
-                id = "web_cctv1",
-                name = "CCTV-1 综合",
+            parseTvAutoFormat(
+                rawContent = tvAutoText,
                 group = OFFICIAL_WEB_GROUP,
-                logo = "",
-                sources = mutableListOf(
-                    StreamSource(
-                        url = "https://tv.cctv.com/live/cctv1/",
-                        engine = EngineType.WEB,
-                        label = "线路1"
-                    )
-                ),
-                sourceType = SourceType.CUSTOM
-            ),
-            Channel(
-                id = "web_cctv5",
-                name = "CCTV-5 体育",
-                group = OFFICIAL_WEB_GROUP,
-                logo = "",
-                sources = mutableListOf(
-                    StreamSource(
-                        url = "https://tv.cctv.com/live/cctv5/",
-                        engine = EngineType.WEB,
-                        label = "线路1"
-                    )
-                ),
-                sourceType = SourceType.CUSTOM
-            ),
-            Channel(
-                id = "web_jstv",
-                name = "江苏卫视",
-                group = OFFICIAL_WEB_GROUP,
-                logo = "",
-                sources = mutableListOf(
-                    StreamSource(
-                        url = "https://jstv.com",
-                        engine = EngineType.WEB,
-                        label = "线路1"
-                    )
-                ),
                 sourceType = SourceType.CUSTOM
             )
-        )
+        }.getOrDefault(emptyList())
+
+        // Keep EXO stream channels and WEB official channels strictly isolated (no cross-engine merge)
+        val isolatedStreamChannels = deduplicateWithinEngine(m3uChannels)
+        val isolatedWebChannels = deduplicateWithinEngine(webChannels)
+
+        return isolatedStreamChannels + isolatedWebChannels
+    }
+
+    private fun deduplicateWithinEngine(channels: List<Channel>): List<Channel> {
+        val result = LinkedHashMap<String, Channel>()
+        for (channel in channels) {
+            val key = channel.name.trim()
+            val existing = result[key]
+            if (existing != null) {
+                for (src in channel.sources) {
+                    val exists = existing.sources.any { it.url == src.url && it.engine == src.engine }
+                    if (!exists) {
+                        existing.sources.add(src.copy(label = "线路${existing.sources.size + 1}"))
+                    }
+                }
+            } else {
+                result[key] = channel.deepCopy()
+            }
+        }
+        return result.values.toList()
     }
 
     private fun defaultAppConfig(lastChannelId: String = ""): AppConfig = AppConfig(
