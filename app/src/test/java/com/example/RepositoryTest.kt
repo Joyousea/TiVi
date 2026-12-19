@@ -124,13 +124,11 @@ class RepositoryTest {
 
     @Test
     fun `default subscriptions and mirror helpers match specification`() {
-        assertEquals(4, Repository.DEFAULT_SUBSCRIPTIONS.size)
+        assertEquals(2, Repository.DEFAULT_SUBSCRIPTIONS.size)
         assertEquals(
             listOf(
                 "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/GNTV.m3u",
-                "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/APTV.m3u",
-                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u",
-                "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u"
+                "https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/APTV.m3u"
             ),
             Repository.DEFAULT_SUBSCRIPTIONS
         )
@@ -141,8 +139,8 @@ class RepositoryTest {
         assertTrue(Repository.isGitHubRawUrl(Repository.DEFAULT_SUBSCRIPTIONS.first()))
         assertFalse(Repository.isGitHubRawUrl("https://example.com/list.m3u"))
         assertEquals(
-            "https://gh-proxy.com/https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u",
-            Repository.buildMirrorUrl("gh-proxy.com", Repository.DEFAULT_SUBSCRIPTIONS[2])
+            "https://gh-proxy.com/https://raw.githubusercontent.com/YueChan/Live/refs/heads/main/APTV.m3u",
+            Repository.buildMirrorUrl("gh-proxy.com", Repository.DEFAULT_SUBSCRIPTIONS[1])
         )
     }
 
@@ -247,7 +245,15 @@ class RepositoryTest {
         }
         try {
             java.io.File(context.filesDir, "config.json").writeText(
-                gson.toJson(com.example.model.AppConfig(subscriptions = listOf(customSub)))
+                gson.toJson(
+                    com.example.model.AppConfig(
+                        subscriptions = listOf(
+                            customSub,
+                            "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/tw.m3u",
+                            "https://raw.githubusercontent.com/iptv-org/iptv/master/streams/hk.m3u"
+                        )
+                    )
+                )
             )
             java.io.File(context.filesDir, "scripts.json").writeText(
                 gson.toJson(listOf(customScript))
@@ -262,6 +268,7 @@ class RepositoryTest {
             val config = repo.getConfigSnapshot()
             assertTrue(config.subscriptions.contains(customSub))
             assertTrue(config.subscriptions.containsAll(Repository.DEFAULT_SUBSCRIPTIONS))
+            assertFalse(config.subscriptions.any { it.contains("streams/tw.m3u") || it.contains("streams/hk.m3u") })
 
             val scripts = repo.getScriptsSnapshot()
             assertTrue(scripts.any { it.id == "user_custom_1" })

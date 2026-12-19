@@ -387,14 +387,15 @@ class Repository private constructor(private val appContext: Context) {
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
         if (channelsDirty) persistChannelsLocked()
 
-        // 3. Incrementally migrate default subscriptions
+        // 3. Incrementally migrate default subscriptions & strip deprecated iptv-org HK/TW feeds
         var configDirty = false
         val loadedCfg = readJsonObject(configFile, AppConfig::class.java)
         configCache = if (loadedCfg != null && configFile.exists()) {
             val rawSubs = loadedCfg.subscriptions as List<String?>?; val rawLastId = loadedCfg.lastChannelId as String?
-            val cleaned = rawSubs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
+            val nonBlank = rawSubs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
+            val cleaned = nonBlank.filterNot { isDeprecatedSubscription(it) }
             val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
-            if (rawSubs == null || rawLastId == null || merged.size != cleaned.size || cleaned.size != rawSubs.size) configDirty = true
+            if (rawSubs == null || rawLastId == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawSubs.size) configDirty = true
             AppConfig(subscriptions = merged.toList(), autoRefreshMinutes = loadedCfg.autoRefreshMinutes, lastChannelId = rawLastId.orEmpty().trim())
         } else { configDirty = true; defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty()) }
         if (configDirty) persistConfigLocked()
@@ -485,10 +486,10 @@ class Repository private constructor(private val appContext: Context) {
         const val DEFAULT_SUBSCRIPTION_URL = "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/GNTV.m3u"
         val DEFAULT_SUBSCRIPTIONS = listOf(
             "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/GNTV.m3u",
-            "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/APTV.m3u",
-            "$RAW_GITHUB_BASE/iptv-org/iptv/master/streams/tw.m3u",
-            "$RAW_GITHUB_BASE/iptv-org/iptv/master/streams/hk.m3u"
+            "$RAW_GITHUB_BASE/YueChan/Live/refs/heads/main/APTV.m3u"
         )
+        private val DEPRECATED_SUBSCRIPTION_MARKERS = listOf("streams/hk.m3u", "streams/tw.m3u")
+        private fun isDeprecatedSubscription(url: String): Boolean = url.trim().lowercase().let { lower -> DEPRECATED_SUBSCRIPTION_MARKERS.any { lower.contains(it) } }
         private const val MIRROR_PREFIX_3 = "mirror."
         private const val MIRROR_DOMAIN_3 = "ghproxy.com"
         val GITHUB_MIRROR_HOSTS = listOf("gh-proxy.com", "ghproxy.net", "$MIRROR_PREFIX_3$MIRROR_DOMAIN_3")
