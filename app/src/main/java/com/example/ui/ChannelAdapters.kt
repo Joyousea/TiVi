@@ -79,16 +79,23 @@ class GroupAdapter(
 }
 
 class ChannelAdapter(
-    private val onChannelClicked: (ChannelDisplayItem) -> Unit
+    private val onChannelClicked: (ChannelDisplayItem) -> Unit,
+    private val onItemLongClick: ((ChannelDisplayItem) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelAdapter.ChannelViewHolder>() {
 
     private val items = mutableListOf<ChannelDisplayItem>()
     private var playingChannelId: String = ""
+    private var favoriteChannelIds: Set<String> = emptySet()
 
-    fun submitList(newItems: List<ChannelDisplayItem>, activeChannelId: String) {
+    fun submitList(
+        newItems: List<ChannelDisplayItem>,
+        activeChannelId: String,
+        favoriteIds: Set<String> = emptySet()
+    ) {
         items.clear()
         items.addAll(newItems)
         playingChannelId = activeChannelId
+        favoriteChannelIds = favoriteIds.toSet()
         notifyDataSetChanged()
     }
 
@@ -103,9 +110,10 @@ class ChannelAdapter(
     override fun onBindViewHolder(holder: ChannelViewHolder, position: Int) {
         val entry = items[position]
         val channel = entry.channel
+        val isFavorite = channel.id in favoriteChannelIds
         holder.binding.tvChannelNumber.text = String.format(Locale.US, "%03d", entry.globalNumber)
         holder.binding.tvChannelLogo.text = buildLogoMonogram(channel.name)
-        holder.binding.tvChannelName.text = channel.name
+        holder.binding.tvChannelName.text = if (isFavorite) "★ ${channel.name}" else channel.name
 
         val primaryEngine = channel.sources.firstOrNull()?.engine ?: EngineType.AUTO
         val engineLabel = when (primaryEngine) {
@@ -128,6 +136,13 @@ class ChannelAdapter(
             if (adapterPos != RecyclerView.NO_POSITION) {
                 onChannelClicked(items[adapterPos])
             }
+        }
+        holder.itemView.setOnLongClickListener {
+            val adapterPos = holder.bindingAdapterPosition
+            if (adapterPos != RecyclerView.NO_POSITION && adapterPos in items.indices) {
+                onItemLongClick?.invoke(items[adapterPos])
+            }
+            true
         }
     }
 

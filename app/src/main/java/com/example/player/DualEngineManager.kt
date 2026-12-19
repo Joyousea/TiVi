@@ -13,13 +13,18 @@ import com.example.data.Repository
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.StreamSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
 class DualEngineManager(
     context: Context,
     playerView: PlayerView,
     webView: WebView,
-    repository: Repository,
+    private val repository: Repository,
     private val listener: Listener
 ) {
     interface Listener {
@@ -31,6 +36,7 @@ class DualEngineManager(
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
@@ -78,12 +84,7 @@ class DualEngineManager(
 
     val exoCallbacks = object : ExoPlayerController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            runOnMainImmediate {
-                if (sessionId != currentSessionId) return@runOnMainImmediate
-                val channel = currentChannel ?: return@runOnMainImmediate
-                listener.onLoadingChanged(false)
-                listener.onFirstFrameRendered(channel, currentSourceIndex)
-            }
+            runOnMainImmediate { handleFirstFrameRendered(sessionId) }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
@@ -100,12 +101,7 @@ class DualEngineManager(
 
     val webCallbacks = object : WebViewController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            runOnMainImmediate {
-                if (sessionId != currentSessionId) return@runOnMainImmediate
-                val channel = currentChannel ?: return@runOnMainImmediate
-                listener.onLoadingChanged(false)
-                listener.onFirstFrameRendered(channel, currentSourceIndex)
-            }
+            runOnMainImmediate { handleFirstFrameRendered(sessionId) }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
@@ -175,6 +171,7 @@ class DualEngineManager(
 
     fun release() {
         stopAll()
+        scope.cancel()
         exoController.release()
         webController.destroy()
     }
@@ -215,6 +212,30 @@ class DualEngineManager(
                 )
             }
         }
+    }
+
+    private fun handleFirstFrameRendered(sessionId: Long) {
+        if (sessionId != currentSessionId) return
+        val channel = currentChannel ?: return
+        val oldIndex = currentSourceIndex
+        if (oldIndex > 0) {
+            val workingSource = channel.sources.getOrNull(oldIndex)
+            if (workingSource != null) {
+                val reordered = channel.sources.map { it.copy() }.toMutableList()
+                reordered.add(0, reordered.removeAt(oldIndex))
+                val updatedChannel = channel.copy(sources = reordered)
+                currentChannel = updatedChannel
+                currentSourceIndex = 0
+                attemptedIndices.clear()
+                attemptedIndices.add(0)
+                scope.launch {
+                    runCatching { repository.promoteWorkingSource(updatedChannel.id, workingSource.url) }
+                }
+            }
+        }
+        val activeChannel = currentChannel ?: channel
+        listener.onLoadingChanged(false)
+        listener.onFirstFrameRendered(activeChannel, currentSourceIndex)
     }
 
     private fun handleSessionError(sessionId: Long, reason: String) {

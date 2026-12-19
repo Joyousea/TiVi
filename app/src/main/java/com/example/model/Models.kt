@@ -43,7 +43,9 @@ data class UserScript(
 data class AppConfig(
     val subscriptions: List<String>,
     val autoRefreshMinutes: Int = 0,
-    val lastChannelId: String = ""
+    val lastChannelId: String = "",
+    val favoriteChannelIds: List<String> = emptyList(),
+    val lastSyncTimestampMs: Long = 0L
 )
 
 data class SyncResult(

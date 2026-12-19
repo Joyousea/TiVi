@@ -32,7 +32,9 @@ import com.example.ui.GroupAdapter
 import com.example.ui.GroupEntry
 import com.example.utils.NetworkUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 
@@ -239,7 +241,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupDrawerRecyclerViews() {
         groupAdapter = GroupAdapter { _, group -> populateChannelsForGroup(group.name) }
-        channelAdapter = ChannelAdapter { item -> closeDrawer(); val idx = item.globalNumber - 1; if (idx in allChannels.indices) playChannelAtIndex(idx) }
+        channelAdapter = ChannelAdapter(
+            onChannelClicked = { item ->
+                closeDrawer()
+                val idx = item.globalNumber - 1
+                if (idx in allChannels.indices) playChannelAtIndex(idx)
+            },
+            onItemLongClick = { item ->
+                val prevPos = channelAdapter.indexOfChannelId(item.channel.id).coerceAtLeast(0)
+                lifecycleScope.launch {
+                    val isFav = repository.toggleFavoriteChannel(item.channel.id)
+                    showToast(if (isFav) "已加入 $GROUP_FAVORITES" else "已取消收藏")
+                    refreshDrawerState(preserveChannelPos = prevPos)
+                }
+            }
+        )
         binding.rvGroups.apply { layoutManager = LinearLayoutManager(this@MainActivity); adapter = groupAdapter }
         binding.rvChannels.apply { layoutManager = LinearLayoutManager(this@MainActivity); adapter = channelAdapter }
         binding.btnDrawerManage.setOnClickListener { closeDrawer(); openManageDialog() }
@@ -280,14 +296,18 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch { repository.initialize() }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    while (true) {
+                        delay(AUTO_SYNC_CHECK_INTERVAL_MS)
+                        if (repository.shouldAutoSync()) {
+                            withContext(Dispatchers.IO) { runCatching { repository.syncSubscriptions() } }
+                        }
+                    }
+                }
                 repository.channels.collect { channels ->
                     allChannels = channels
-                    groupEntries = channels.groupBy { it.group }.map { GroupEntry(it.key, it.value.size) }
-                    if (isDrawerVisible()) {
-                        val curGroup = groupEntries.getOrNull(groupAdapter.selectedPosition)?.name ?: groupEntries.firstOrNull()?.name.orEmpty()
-                        val targetIdx = groupEntries.indexOfFirst { it.name == curGroup }.coerceAtLeast(0)
-                        groupAdapter.submitList(groupEntries, targetIdx); populateChannelsForGroup(groupEntries.getOrNull(targetIdx)?.name.orEmpty())
-                    }
+                    groupEntries = buildGroupEntries(channels, repository.getFavoriteChannelIdsSnapshot())
+                    if (isDrawerVisible()) refreshDrawerState()
                     if (!hasRestoredInitialChannel && channels.isNotEmpty()) {
                         hasRestoredInitialChannel = true
                         val lastId = repository.getConfigSnapshot().lastChannelId
@@ -334,8 +354,11 @@ class MainActivity : AppCompatActivity() {
     private fun openDrawerAtCurrentChannel() {
         if (allChannels.isEmpty()) return showToast("频道列表为空")
         val cur = allChannels.getOrNull(currentChannelIndex) ?: allChannels.first()
+        val favIds = repository.getFavoriteChannelIdsSnapshot()
+        groupEntries = buildGroupEntries(allChannels, favIds)
         val gIdx = groupEntries.indexOfFirst { it.name == cur.group }.coerceAtLeast(0)
-        groupAdapter.submitList(groupEntries, gIdx); populateChannelsForGroup(groupEntries.getOrNull(gIdx)?.name.orEmpty())
+        groupAdapter.submitList(groupEntries, gIdx)
+        populateChannelsForGroup(groupEntries.getOrNull(gIdx)?.name.orEmpty(), favIds)
         binding.drawerPanel.layoutParams.width = minOf(dpToPx(480f).toInt(), (resources.displayMetrics.widthPixels * 0.82f).toInt())
         binding.overlaySafeAreaContainer.bringToFront(); binding.drawerPanel.visibility = View.VISIBLE; binding.drawerPanel.bringToFront(); binding.rvGroups.scrollToPosition(gIdx)
         val cPos = channelAdapter.indexOfChannelId(cur.id).coerceAtLeast(0); binding.rvChannels.scrollToPosition(cPos)
@@ -344,9 +367,42 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeDrawer() { binding.drawerPanel.visibility = View.GONE }
 
-    private fun populateChannelsForGroup(groupName: String) {
-        val list = allChannels.mapIndexedNotNull { idx, ch -> if (ch.group == groupName) ChannelDisplayItem(idx + 1, ch) else null }
-        channelAdapter.submitList(list, dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id.orEmpty())
+    private fun buildGroupEntries(channels: List<Channel>, favoriteIds: Set<String>): List<GroupEntry> {
+        val grouped = channels.groupBy { it.group }.map { GroupEntry(it.key, it.value.size) }
+        val favCount = channels.count { it.id in favoriteIds }
+        return if (favCount > 0) listOf(GroupEntry(GROUP_FAVORITES, favCount)) + grouped else grouped
+    }
+
+    private fun refreshDrawerState(preserveChannelPos: Int? = null) {
+        val favIds = repository.getFavoriteChannelIdsSnapshot()
+        val prevGroupName = groupEntries.getOrNull(groupAdapter.selectedPosition)?.name
+        groupEntries = buildGroupEntries(allChannels, favIds)
+        if (!isDrawerVisible()) return
+
+        val targetIdx = prevGroupName?.let { name -> groupEntries.indexOfFirst { it.name == name }.takeIf { it >= 0 } } ?: 0
+        groupAdapter.submitList(groupEntries, targetIdx)
+        populateChannelsForGroup(groupEntries.getOrNull(targetIdx)?.name.orEmpty(), favIds)
+
+        if (preserveChannelPos != null && channelAdapter.itemCount > 0) {
+            val safePos = preserveChannelPos.coerceIn(0, channelAdapter.itemCount - 1)
+            binding.rvChannels.scrollToPosition(safePos)
+            binding.rvChannels.post {
+                binding.rvChannels.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
+                    ?: binding.rvChannels.requestFocus()
+            }
+        }
+    }
+
+    private fun populateChannelsForGroup(
+        groupName: String,
+        favoriteIds: Set<String> = repository.getFavoriteChannelIdsSnapshot()
+    ) {
+        val list = allChannels.mapIndexedNotNull { idx, ch ->
+            val matched = if (groupName == GROUP_FAVORITES) ch.id in favoriteIds else ch.group == groupName
+            if (matched) ChannelDisplayItem(idx + 1, ch) else null
+        }
+        val activeId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id.orEmpty()
+        channelAdapter.submitList(list, activeId, favoriteIds)
     }
 
     private fun openManageDialog() {
@@ -433,4 +489,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun dpToPx(dp: Float) = dp * resources.displayMetrics.density
     private fun showToast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private const val GROUP_FAVORITES = "⭐ 我的收藏"
+        private const val AUTO_SYNC_CHECK_INTERVAL_MS = 30 * 60_000L
+    }
 }

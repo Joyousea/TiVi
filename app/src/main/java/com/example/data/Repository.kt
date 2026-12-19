@@ -63,7 +63,12 @@ class Repository private constructor(private val appContext: Context) {
 
     suspend fun getChannelsSnapshot(): List<Channel> { ensureInitialized(); return mutex.withLock { snapshotChannelsLocked() } }
     suspend fun getScriptsSnapshot(): List<UserScript> { ensureInitialized(); return mutex.withLock { scriptsCache.map { it.copy() } } }
-    suspend fun getConfigSnapshot(): AppConfig { ensureInitialized(); return mutex.withLock { configCache.copy(subscriptions = configCache.subscriptions.toList()) } }
+    suspend fun getConfigSnapshot(): AppConfig { ensureInitialized(); return mutex.withLock { snapshotConfigLocked() } }
+    fun getFavoriteChannelIdsSnapshot(): Set<String> = _config.value.favoriteChannelIds.toSet()
+    fun shouldAutoSync(): Boolean {
+        val cfg = _config.value
+        return cfg.autoRefreshMinutes > 0 && (System.currentTimeMillis() - cfg.lastSyncTimestampMs) > cfg.autoRefreshMinutes * 60_000L
+    }
     suspend fun getChannelById(channelId: String): Channel? { ensureInitialized(); return mutex.withLock { channelsCache.firstOrNull { it.id == channelId }?.deepCopy() } }
     suspend fun getChannelByNumber(channelNumber: Int): Channel? {
         if (channelNumber <= 0) return null
@@ -136,11 +141,42 @@ class Repository private constructor(private val appContext: Context) {
         }
     }
     suspend fun findMatchingScripts(url: String): List<UserScript> { ensureInitialized(); return mutex.withLock { scriptsCache.filter { it.enabled && matchesPattern(url, it.matchPattern) }.map { it.copy() } } }
+    suspend fun promoteWorkingSource(channelId: String, workingUrl: String) {
+        val targetUrl = cleanStreamUrl(workingUrl)
+        if (channelId.isBlank() || targetUrl.isBlank()) return
+        ensureInitialized()
+        mutex.withLock {
+            val idx = channelsCache.indexOfFirst { it.id == channelId }
+            val ch = channelsCache.getOrNull(idx) ?: return@withLock
+            val srcIdx = ch.sources.indexOfFirst { cleanStreamUrl(it.url) == targetUrl || it.url.trim() == workingUrl.trim() }
+            if (srcIdx <= 0) return@withLock
+            val reordered = ch.sources.map { it.copy() }.toMutableList()
+            reordered.add(0, reordered.removeAt(srcIdx))
+            channelsCache[idx] = ch.copy(sources = reordered)
+            commitChannelsLocked()
+        }
+    }
+    suspend fun toggleFavoriteChannel(channelId: String): Boolean {
+        val cleanId = channelId.trim()
+        if (cleanId.isBlank()) return false
+        ensureInitialized()
+        return mutex.withLock {
+            val favs = LinkedHashSet(configCache.favoriteChannelIds)
+            val isNowFavorite = if (favs.contains(cleanId)) { favs.remove(cleanId); false } else { favs.add(cleanId); true }
+            configCache = configCache.copy(favoriteChannelIds = favs.toList())
+            withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
+            isNowFavorite
+        }
+    }
     suspend fun updateConfig(transform: (AppConfig) -> AppConfig) {
         ensureInitialized()
         mutex.withLock {
             val updated = transform(configCache)
-            configCache = updated.copy(subscriptions = updated.subscriptions.map { it.trim() }.filter { it.isNotBlank() }.distinct())
+            configCache = updated.copy(
+                subscriptions = updated.subscriptions.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                favoriteChannelIds = updated.favoriteChannelIds.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                lastSyncTimestampMs = updated.lastSyncTimestampMs.coerceAtLeast(0L)
+            )
             withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
         }
     }
@@ -204,20 +240,29 @@ class Repository private constructor(private val appContext: Context) {
 
         val (result, snapshotForProbe) = mutex.withLock {
             val savedHeaders = HashMap<String, Pair<String, String>>()
+            val preferredFirstUrl = HashMap<String, String>()
             channelsCache.filter { it.sourceType == SourceType.SUBSCRIPTION }.forEach { ch ->
                 val key = normalizeChannelMatchKey(ch.name)
+                ch.sources.firstOrNull()?.url?.trim()?.takeIf { it.isNotBlank() }?.let { preferredFirstUrl[key] = it }
                 ch.sources.forEach { s -> if (s.userAgent.isNotBlank() || s.referer.isNotBlank()) savedHeaders["$key|${s.url.trim()}"] = s.userAgent to s.referer }
             }
             val updatedSub = aggregatedSub.map { ch ->
                 val key = normalizeChannelMatchKey(ch.name)
-                ch.copy(sources = deduplicateSourcesByUrl(ch.sources.map { s ->
+                val deduped = deduplicateSourcesByUrl(ch.sources.map { s ->
                     savedHeaders["$key|${s.url.trim()}"]?.let { s.copy(userAgent = it.first.ifBlank { s.userAgent }, referer = it.second.ifBlank { s.referer }) } ?: s
-                }))
+                })
+                preferredFirstUrl[key]?.let { best ->
+                    val bestIdx = deduped.indexOfFirst { it.url.trim() == best }
+                    if (bestIdx > 0) deduped.add(0, deduped.removeAt(bestIdx))
+                }
+                ch.copy(sources = deduped)
             }
             val custom = channelsCache.filter { it.sourceType == SourceType.CUSTOM }.map { it.deepCopy() }
             channelsCache.clear()
             channelsCache.addAll(sortChannelsByGroupPriority(updatedSub + custom))
             commitChannelsLocked()
+            configCache = configCache.copy(lastSyncTimestampMs = System.currentTimeMillis())
+            withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
             SyncResult(true, payloads.size, updatedSub.size, channelsCache.size, lastError) to snapshotChannelsLocked()
         }
         scheduleBackgroundProbe(snapshotForProbe)
@@ -360,7 +405,11 @@ class Repository private constructor(private val appContext: Context) {
         if (scriptsDirty) persistScriptsLocked()
         emitScriptsLocked()
 
-        // 2. Seed & incrementally migrate channels (strict EXO/WEB isolation)
+        val loadedCfg = readJsonObject(configFile, AppConfig::class.java)
+        val rawCfgSubsNullable = if (loadedCfg != null) loadedCfg.subscriptions as List<String?>? else null
+        val hadDeprecatedSubs = rawCfgSubsNullable.orEmpty().any { (it as String?)?.let(::isDeprecatedSubscription) == true }
+
+        // 2. Seed & incrementally migrate channels (strict EXO/WEB isolation + legacy iptv-org pruning)
         var channelsDirty = false
         val loadedChannels = readJsonList<Channel>(channelsFile, CHANNEL_LIST_TYPE) { raw ->
             val rawType = raw.sourceType as SourceType?; val rawId = raw.id as String?; val rawName = raw.name as String?
@@ -380,23 +429,30 @@ class Repository private constructor(private val appContext: Context) {
         }
         channelsCache.clear()
         if (loadedChannels != null && channelsFile.exists()) {
-            channelsCache.addAll(loadedChannels.filter { it.sources.isNotEmpty() })
+            val nonEmpty = loadedChannels.filter { it.sources.isNotEmpty() }
+            val filtered = if (hadDeprecatedSubs) {
+                nonEmpty.filter { ch -> ch.sourceType != SourceType.SUBSCRIPTION || ch.group.trim() in BUILTIN_SUBSCRIPTION_GROUP_WHITELIST }
+                    .also { if (it.size != nonEmpty.size) channelsDirty = true }
+            } else nonEmpty
+            channelsCache.addAll(filtered)
             if (mergeMissingOfficialWebChannelsLocked(defaultWeb)) channelsDirty = true
         } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
         if (channelsDirty) persistChannelsLocked()
 
-        // 3. Incrementally migrate default subscriptions & strip deprecated iptv-org HK/TW feeds
+        // 3. Incrementally migrate default subscriptions, strip deprecated iptv-org HK/TW feeds & sanitize new fields
         var configDirty = false
-        val loadedCfg = readJsonObject(configFile, AppConfig::class.java)
         configCache = if (loadedCfg != null && configFile.exists()) {
-            val rawSubs = loadedCfg.subscriptions as List<String?>?; val rawLastId = loadedCfg.lastChannelId as String?
-            val nonBlank = rawSubs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
+            val rawLastId = loadedCfg.lastChannelId as String?
+            val rawFavs = loadedCfg.favoriteChannelIds as List<String?>?
+            val nonBlank = rawCfgSubsNullable.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
             val cleaned = nonBlank.filterNot { isDeprecatedSubscription(it) }
             val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
-            if (rawSubs == null || rawLastId == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawSubs.size) configDirty = true
-            AppConfig(subscriptions = merged.toList(), autoRefreshMinutes = loadedCfg.autoRefreshMinutes, lastChannelId = rawLastId.orEmpty().trim())
+            val cleanedFavs = rawFavs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { id -> id.isNotBlank() } }.distinct()
+            val syncTs = loadedCfg.lastSyncTimestampMs.coerceAtLeast(0L)
+            if (rawCfgSubsNullable == null || rawLastId == null || rawFavs == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawCfgSubsNullable.size || cleanedFavs.size != rawFavs.size || syncTs != loadedCfg.lastSyncTimestampMs) configDirty = true
+            AppConfig(subscriptions = merged.toList(), autoRefreshMinutes = loadedCfg.autoRefreshMinutes, lastChannelId = rawLastId.orEmpty().trim(), favoriteChannelIds = cleanedFavs, lastSyncTimestampMs = syncTs)
         } else { configDirty = true; defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty()) }
         if (configDirty) persistConfigLocked()
         emitChannelsLocked(); emitConfigLocked()
@@ -457,11 +513,12 @@ class Repository private constructor(private val appContext: Context) {
         return added
     }
 
-    private fun defaultAppConfig(lastChannelId: String = "") = AppConfig(DEFAULT_SUBSCRIPTIONS.toList(), 0, lastChannelId)
+    private fun defaultAppConfig(lastChannelId: String = "") = AppConfig(DEFAULT_SUBSCRIPTIONS.toList(), DEFAULT_AUTO_REFRESH_MINUTES, lastChannelId, emptyList(), 0L)
     private fun snapshotChannelsLocked(): List<Channel> = channelsCache.map { it.deepCopy() }
+    private fun snapshotConfigLocked(): AppConfig = configCache.copy(subscriptions = configCache.subscriptions.toList(), favoriteChannelIds = configCache.favoriteChannelIds.toList())
     private fun emitChannelsLocked() { _channels.value = snapshotChannelsLocked() }
     private fun emitScriptsLocked() { _scripts.value = scriptsCache.map { it.copy() } }
-    private fun emitConfigLocked() { _config.value = configCache.copy(subscriptions = configCache.subscriptions.toList()) }
+    private fun emitConfigLocked() { _config.value = snapshotConfigLocked() }
     private fun persistChannelsLocked() = writeAtomicJson(channelsFile, gson.toJson(channelsCache))
     private fun persistScriptsLocked() = writeAtomicJson(scriptsFile, gson.toJson(scriptsCache))
     private fun persistConfigLocked() = writeAtomicJson(configFile, gson.toJson(configCache))
@@ -501,6 +558,8 @@ class Repository private constructor(private val appContext: Context) {
         const val GROUP_INTERNATIONAL = "国际频道"
         const val DEFAULT_STREAM_GROUP = "默认频道"
         const val DEFAULT_WEB_GROUP = "网页直播"
+        const val DEFAULT_AUTO_REFRESH_MINUTES = 360
+        private val BUILTIN_SUBSCRIPTION_GROUP_WHITELIST = setOf(GROUP_HK_TW, GROUP_TAIWAN, OFFICIAL_WEB_GROUP, GROUP_LOCAL, GROUP_INTERNATIONAL)
 
         private const val SUB_CONNECT_TIMEOUT_SEC = 3L
         private const val SUB_READ_TIMEOUT_SEC = 6L
