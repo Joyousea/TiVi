@@ -490,6 +490,165 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Adaptive Single-Device M3U / TXT Import Dialog Overlay (TV Overscan & Soft-Keyboard Safe) -->
+        <FrameLayout
+            android:id="@+id/nativeImportOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#B3000000"
+            android:clickable="true"
+            android:focusable="false"
+            android:padding="8dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/nativeImportCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_glass_panel"
+                android:clickable="true"
+                android:focusable="false"
+                android:orientation="vertical">
+
+                <ScrollView
+                    android:id="@+id/nativeImportScrollView"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fillViewport="true"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:scrollbars="vertical">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="单机导入 M3U / TXT 直播源"
+                            android:textColor="@color/tivi_accent_cyan"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <EditText
+                            android:id="@+id/etImportInput"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_osd_card"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:gravity="top|start"
+                            android:hint="粘贴 http(s):// 订阅链接，或直接粘贴 #EXTM3U / TXT 直播源文本"
+                            android:importantForAutofill="no"
+                            android:inputType="textMultiLine|textNoSuggestions"
+                            android:maxLength="150000"
+                            android:maxLines="4"
+                            android:minLines="3"
+                            android:nextFocusDown="@id/etImportGroup"
+                            android:overScrollMode="ifContentScrolls"
+                            android:padding="12dp"
+                            android:scrollbars="vertical"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textColorHint="@color/tivi_text_secondary"
+                            android:textSize="13sp" />
+
+                        <EditText
+                            android:id="@+id/etImportGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_osd_card"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:hint="默认分组名称（留空默认：自定义源）"
+                            android:imeOptions="actionDone"
+                            android:importantForAutofill="no"
+                            android:inputType="text"
+                            android:maxLines="1"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnConfirmImport"
+                            android:nextFocusUp="@id/etImportInput"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="10dp"
+                            android:singleLine="true"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textColorHint="@color/tivi_text_secondary"
+                            android:textSize="13sp" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <Button
+                                android:id="@+id/btnPickLocalFile"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_focus_button"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:nextFocusRight="@id/btnConfirmImport"
+                                android:nextFocusUp="@id/etImportGroup"
+                                android:text="选本地文件"
+                                android:textAllCaps="false"
+                                android:textColor="@color/tivi_text_primary"
+                                android:textSize="13sp" />
+
+                            <Button
+                                android:id="@+id/btnConfirmImport"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_focus_button"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:nextFocusLeft="@id/btnPickLocalFile"
+                                android:nextFocusRight="@id/btnCancelImport"
+                                android:nextFocusUp="@id/etImportGroup"
+                                android:text="立即导入"
+                                android:textAllCaps="false"
+                                android:textColor="@color/tivi_accent_cyan"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnCancelImport"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_focus_button"
+                                android:ellipsize="end"
+                                android:focusable="true"
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:nextFocusLeft="@id/btnConfirmImport"
+                                android:nextFocusUp="@id/etImportGroup"
+                                android:text="取消"
+                                android:textAllCaps="false"
+                                android:textColor="@color/tivi_text_secondary"
+                                android:textSize="13sp" />
+                        </LinearLayout>
+                    </LinearLayout>
+                </ScrollView>
+            </LinearLayout>
+        </FrameLayout>
+
     </FrameLayout>
 
     <!-- Full-Screen Dimmed LAN QR Management Dialog Overlay (Tap Outside Card to Dismiss) -->
@@ -522,7 +681,7 @@
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
                 android:paddingHorizontal="18dp"
-                android:paddingVertical="14dp">
+                android:paddingVertical="12dp">
 
                 <!-- Left Column: Title + 140dp QR + LAN URL + Status Hint -->
                 <LinearLayout
@@ -582,7 +741,7 @@
                     android:layout_height="match_parent"
                     android:background="#2694B3D6" />
 
-                <!-- Right Column: 4 Vertically Stacked Action Buttons -->
+                <!-- Right Column: 5 Vertically Stacked Action Buttons -->
                 <LinearLayout
                     android:layout_width="188dp"
                     android:layout_height="wrap_content"
@@ -606,7 +765,7 @@
                         android:id="@+id/btnSyncNow"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
                         android:minHeight="48dp"
@@ -616,10 +775,24 @@
                         android:textSize="13sp" />
 
                     <Button
+                        android:id="@+id/btnOpenNativeImport"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_focus_button"
+                        android:focusable="true"
+                        android:minHeight="48dp"
+                        android:text="导入源/链接"
+                        android:textAllCaps="false"
+                        android:textColor="@color/tivi_accent_cyan"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <Button
                         android:id="@+id/btnResetDefaults"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
                         android:minHeight="48dp"
@@ -632,7 +805,7 @@
                         android:id="@+id/btnCloseManage"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
                         android:minHeight="48dp"

@@ -1,9 +1,11 @@
 package com.example
 
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -14,8 +16,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -40,6 +45,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.Charset
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import kotlin.math.abs
 
@@ -60,6 +70,11 @@ class MainActivity : AppCompatActivity() {
     private var hasRestoredInitialChannel = false
     private var hasTriggeredStartupSync = false
     private var localWebServer: LocalWebServer? = null
+    private var isImportInProgress = false
+
+    private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) handlePickedLocalFile(uri)
+    }
 
     private val numericBuffer = StringBuilder()
     private var lastLeftTapMs = 0L
@@ -98,7 +113,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val longPressRunnable = Runnable {
-        if (!touchMoved && !isDrawerVisible() && !isManageDialogVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
+        if (!touchMoved && !isDrawerVisible() && !isManageDialogVisible() && !isNativeImportVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
             longPressTriggered = true
             openManageDialog()
         }
@@ -173,6 +188,7 @@ class MainActivity : AppCompatActivity() {
         setupDrawerRecyclerViews()
         setupQuickBarButtons()
         setupManageDialogButtons()
+        setupNativeImportDialogButtons()
         setupBackGestureHandler()
         observeChannels()
     }
@@ -222,6 +238,13 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val code = event.keyCode
         val isDown = event.action == KeyEvent.ACTION_DOWN
+        if (isNativeImportVisible()) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                if (isDown && event.repeatCount == 0) closeNativeImportDialog()
+                return true
+            }
+            return super.dispatchKeyEvent(event)
+        }
         if (isManageDialogVisible()) {
             if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) && isDown) closeManageDialog()
             return true
@@ -299,7 +322,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isCurrentlyInPip() || isManageDialogVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
+        if (isCurrentlyInPip() || isNativeImportVisible() || isManageDialogVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
         if (isDrawerVisible()) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 val rect = Rect()
@@ -440,6 +463,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        binding.btnOpenNativeImport.setOnClickListener {
+            closeManageDialog()
+            openNativeImportDialog()
+        }
         binding.btnResetDefaults.setOnClickListener {
             lifecycleScope.launch(Dispatchers.IO) {
                 repository.resetToDefaults()
@@ -452,10 +479,226 @@ class MainActivity : AppCompatActivity() {
         binding.btnCloseManage.setOnClickListener { closeManageDialog() }
     }
 
+    private fun setupNativeImportDialogButtons() {
+        binding.nativeImportOverlay.setOnClickListener {
+            if (!isImportInProgress) closeNativeImportDialog()
+        }
+        binding.nativeImportCard.setOnClickListener { /* Consume taps inside card so overlay does not dismiss */ }
+        binding.btnCancelImport.setOnClickListener {
+            if (!isImportInProgress) closeNativeImportDialog()
+        }
+        binding.btnPickLocalFile.setOnClickListener {
+            if (isImportInProgress) return@setOnClickListener
+            runCatching {
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            }.onFailure {
+                showToast("当前设备精简了系统文件管理器，请直接粘贴链接或文本导入")
+            }
+        }
+        binding.btnConfirmImport.setOnClickListener {
+            handleConfirmNativeImport()
+        }
+        binding.etImportGroup.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideSoftKeyboard()
+                binding.btnConfirmImport.requestFocus()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    private fun openNativeImportDialog() {
+        if (isCurrentlyInPip()) return
+        hideOsdImmediate()
+        if (isDrawerVisible()) closeDrawer()
+        binding.nativeImportOverlay.visibility = View.VISIBLE
+        binding.nativeImportOverlay.bringToFront()
+        if (!isImportInProgress) {
+            binding.btnConfirmImport.isEnabled = true
+            binding.btnConfirmImport.text = "立即导入"
+            binding.btnPickLocalFile.isEnabled = true
+        }
+        binding.etImportInput.post {
+            binding.etImportInput.requestFocus()
+        }
+    }
+
+    private fun closeNativeImportDialog() {
+        hideSoftKeyboard()
+        binding.etImportInput.clearFocus()
+        binding.etImportGroup.clearFocus()
+        binding.nativeImportOverlay.visibility = View.GONE
+    }
+
+    private fun handlePickedLocalFile(uri: Uri) {
+        val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
+        setImportBusy(true)
+        lifecycleScope.launch {
+            val readOutcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = readBytesWithLimit(uri, MAX_IMPORT_FILE_BYTES)
+                    decodeTextUtf8OrGb18030(bytes)
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            val decoded = readOutcome.getOrElse { err ->
+                setImportBusy(false)
+                showToast(err.message ?: "读取本地文件失败")
+                return@launch
+            }
+            if (decoded.isBlank()) {
+                setImportBusy(false)
+                showToast("所选文件内容为空")
+                return@launch
+            }
+            if (decoded.length < MAX_PREVIEW_CHARS) {
+                setImportBusy(false)
+                binding.etImportInput.setText(decoded)
+                binding.etImportInput.setSelection(decoded.length)
+                binding.etImportInput.requestFocus()
+                showToast("已读取文件（${decoded.length} 字符），请确认后点击立即导入")
+            } else {
+                executeDirectTextImport(decoded, group)
+            }
+        }
+    }
+
+    private fun readBytesWithLimit(uri: Uri, maxBytes: Int): ByteArray {
+        val inputStream = contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("无法打开所选文件")
+        return inputStream.use { stream ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("文件超过 5MB 限制，请拆分后再导入")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+    }
+
+    private fun decodeTextUtf8OrGb18030(bytes: ByteArray): String {
+        val text = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            String(bytes, Charset.forName("GB18030"))
+        }
+        return text.removePrefix("\uFEFF")
+    }
+
+    private fun handleConfirmNativeImport() {
+        if (isImportInProgress) return
+        val rawInput = binding.etImportInput.text?.toString()?.trim().orEmpty()
+        if (rawInput.isBlank()) {
+            showToast("请先粘贴订阅链接或直播源文本")
+            return
+        }
+        val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
+        val isSingleUrl = !rawInput.contains('\n') && !rawInput.contains('\r') &&
+            (rawInput.startsWith("http://", ignoreCase = true) || rawInput.startsWith("https://", ignoreCase = true))
+
+        hideSoftKeyboard()
+        setImportBusy(true)
+        if (isSingleUrl) {
+            lifecycleScope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        repository.importFromUrl(
+                            playlistUrl = rawInput,
+                            defaultGroup = group,
+                            saveAsSubscription = true
+                        )
+                    }
+                }
+                if (isFinishing || isDestroyed) return@launch
+                setImportBusy(false)
+                result.fold(
+                    onSuccess = { (channels, sources) ->
+                        if (channels > 0) {
+                            finishNativeImportSuccess(channels, sources)
+                        } else {
+                            showToast("未从该链接识别到有效频道")
+                        }
+                    },
+                    onFailure = { err ->
+                        showToast("导入失败：${err.message ?: "请检查网络或链接"}")
+                    }
+                )
+            }
+        } else {
+            executeDirectTextImport(rawInput, group)
+        }
+    }
+
+    private fun executeDirectTextImport(rawContent: String, group: String) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    repository.importMixedPlaylist(
+                        rawContent = rawContent,
+                        defaultGroup = group
+                    )
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            setImportBusy(false)
+            result.fold(
+                onSuccess = { (channels, sources) ->
+                    if (channels > 0) {
+                        finishNativeImportSuccess(channels, sources)
+                    } else {
+                        showToast("未识别到有效频道条目，请检查格式")
+                    }
+                },
+                onFailure = { err ->
+                    showToast("导入失败：${err.message ?: "请检查直播源格式"}")
+                }
+            )
+        }
+    }
+
+    private suspend fun finishNativeImportSuccess(channels: Int, sources: Int) {
+        binding.etImportInput.text?.clear()
+        binding.etImportGroup.text?.clear()
+        closeNativeImportDialog()
+        val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+        allChannels = updated
+        groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
+        showToast("导入成功：共 $channels 个频道，$sources 条线路")
+        openDrawerAtCurrentChannel()
+    }
+
+    private fun setImportBusy(busy: Boolean) {
+        isImportInProgress = busy
+        binding.btnConfirmImport.isEnabled = !busy
+        binding.btnConfirmImport.text = if (busy) "导入中..." else "立即导入"
+        binding.btnPickLocalFile.isEnabled = !busy
+        binding.btnCancelImport.isEnabled = !busy
+    }
+
+    private fun hideSoftKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
+        val token = currentFocus?.windowToken ?: binding.nativeImportOverlay.windowToken ?: return
+        imm.hideSoftInputFromWindow(token, 0)
+    }
+
     private fun setupBackGestureHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    isNativeImportVisible() -> closeNativeImportDialog()
                     isManageDialogVisible() -> closeManageDialog()
                     isDrawerVisible() -> closeDrawer()
                     dualEngine.webController.isRawMode -> exitRawMode()
@@ -567,6 +810,7 @@ class MainActivity : AppCompatActivity() {
         hideOsdImmediate()
         closeDrawer()
         closeManageDialog()
+        closeNativeImportDialog()
         numericBuffer.clear()
         mainHandler.removeCallbacks(numericCommitRunnable)
         binding.numericJumpCard.visibility = View.GONE
@@ -829,6 +1073,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isDrawerVisible() = binding.drawerPanel.visibility == View.VISIBLE
     private fun isManageDialogVisible() = binding.manageDialogOverlay.visibility == View.VISIBLE
+    private fun isNativeImportVisible() = binding.nativeImportOverlay.visibility == View.VISIBLE
 
     private fun isHandledFullscreenKey(code: Int) = code in listOf(
         KeyEvent.KEYCODE_DPAD_UP,
@@ -850,10 +1095,15 @@ class MainActivity : AppCompatActivity() {
     private fun applyOverscanAndEdgeToEdgePadding() {
         val pad = dpToPx(28f).toInt()
         val dialogPad = dpToPx(16f).toInt()
+        val importPad = dpToPx(8f).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(binding.overlaySafeAreaContainer) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars())
-            v.setPadding(maxOf(pad, bars.left), maxOf(pad, bars.top), maxOf(pad, bars.right), maxOf(pad, bars.bottom))
+            val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            val safeBottom = maxOf(pad, bars.bottom)
+            v.setPadding(maxOf(pad, bars.left), maxOf(pad, bars.top), maxOf(pad, bars.right), safeBottom)
             binding.manageDialogOverlay.setPadding(maxOf(dialogPad, bars.left), maxOf(dialogPad, bars.top), maxOf(dialogPad, bars.right), maxOf(dialogPad, bars.bottom))
+            val extraImeBottom = (imeBottom - safeBottom).coerceAtLeast(0)
+            binding.nativeImportOverlay.setPadding(importPad, importPad, importPad, importPad + extraImeBottom)
             insets
         }
     }
@@ -872,5 +1122,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val GROUP_FAVORITES = "⭐ 我的收藏"
         private const val AUTO_SYNC_CHECK_INTERVAL_MS = 30 * 60_000L
+        private const val MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
+        private const val MAX_PREVIEW_CHARS = 50_000
     }
 }
