@@ -11,6 +11,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -24,6 +25,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicLong
 
 class WebViewController(
@@ -94,6 +96,16 @@ class WebViewController(
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
         webView.webChromeClient = object : WebChromeClient() {}
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                if (!isRawMode && request != null && !request.isForMainFrame) {
+                    val uri = request.url
+                    if (uri != null && shouldBlockNonEssentialResource(uri)) {
+                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url?.toString().orEmpty()
                 return !(url.startsWith("http://", true) || url.startsWith("https://", true) || url == ABOUT_BLANK)
@@ -332,8 +344,29 @@ class WebViewController(
         private val STREAM_EXT_PATH_REGEX = Regex("""\.(m3u8|flv)$""", RegexOption.IGNORE_CASE)
         private val STREAM_EXT_QUERY_REGEX = Regex("""(?:^|&)(?:format|type|ext|output|stream_type)=(m3u8|flv)(?:&|$)""", RegexOption.IGNORE_CASE)
         private val STATIC_NON_STREAM_EXTS = listOf(".ts", ".m4s", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".css", ".js", ".mjs", ".woff", ".woff2", ".ttf", ".ico", ".vtt", ".srt", ".json", ".xml", ".html", ".htm")
+        private val PROTECTED_WEB_EXTS = listOf(".m3u8", ".ts", ".mp4", ".flv", ".js", ".mjs", ".css", ".json")
+        private val BLOCKED_WEB_EXTS = listOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".eot")
         private val AD_HOST_KEYWORDS = listOf("doubleclick", "googlesyndication", "googleadservices", "google-analytics", "adservice", "adserver", "adsystem", "adsrvr", "adnxs", "admob", "taboola", "outbrain", "moatads", "scorecardresearch", "criteo")
+        private val BLOCKED_TRACKING_HOST_KEYWORDS = listOf(
+            "googletagmanager", "hm.baidu.com", "pos.baidu.com", "cpro.baidu.com",
+            "cnzz.com", "umeng.com", "sensorsdata", "growingio", "51.la",
+            "union.360.cn", "tanx.com", "mmstat.com", "log.snssdk.com",
+            "bugly.qq.com", "sentry.io", "beacon.qq.com", "pingjs.qq.com",
+            "track.uc.cn", "alog.umeng.com", "tongji"
+        )
         private val AD_OR_SEGMENT_PATH_REGEX = Regex("""(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""", RegexOption.IGNORE_CASE)
+
+        private fun shouldBlockNonEssentialResource(uri: Uri): Boolean {
+            val scheme = uri.scheme?.lowercase().orEmpty()
+            if (scheme != "http" && scheme != "https") return false
+            val path = uri.path?.lowercase().orEmpty()
+            if (PROTECTED_WEB_EXTS.any { path.endsWith(it) }) return false
+            if (BLOCKED_WEB_EXTS.any { path.endsWith(it) }) return true
+            val host = uri.host?.lowercase().orEmpty()
+            if (host.isBlank()) return false
+            return AD_HOST_KEYWORDS.any { host.contains(it) } ||
+                BLOCKED_TRACKING_HOST_KEYWORDS.any { host.contains(it) }
+        }
 
         fun isSniffableStreamUrl(rawUrl: String): Boolean {
             val lower = rawUrl.trim().lowercase()
@@ -373,21 +406,40 @@ class WebViewController(
 
         private const val RESET_SCRIPT_LOCKS_JS =
             "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;" +
-                "if(window.__TIVIAUTO_RESIZE_TIMER__){clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
-                "if(window.__TVAUTO_SITE_TIMER__){clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}"
+                "if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
+                "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}"
 
         private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
 
-        // Ported from TVAuto 6.0 default_video_resize: largest video, ancestor unclip, zero-thrash guard & two-stage muted autoplay
+        // High-frequency initial polling (150ms for first 4s, then 800ms) with instant readyState >= 2 fullscreen & first-frame trigger
         private val UNIVERSAL_VIDEO_RESIZE_JS = """
             (function(){
                 if(window.__TIVIAUTO_INJECTED__||window.__TIVIAUTO_RESIZE_ACTIVE__)return;
                 window.__TIVIAUTO_INJECTED__=true;window.__TIVIAUTO_RESIZE_ACTIVE__=true;
-                var startTs=Date.now(),notified=false,unmuteScheduled=false,attempts=0;
+                var startTs=Date.now(),notified=false,stopped=false;
                 var PLAY_BTNS=['.play-btn','.btn-play','.vjs-big-play-button','.prism-big-play-btn','.xgplayer-start','.dplayer-play-icon','.txp_btn_play','.cntv-play-btn','[data-action="play"]','[aria-label*="播放"]','[aria-label*="Play" i]'];
-                function notifyAndUnmute(v){
-                    if(!notified){notified=true;if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function')window.$JS_BRIDGE_NAME.onVideoDetected();}
-                    if(!unmuteScheduled){unmuteScheduled=true;setTimeout(function(){try{v.muted=false;v.volume=1.0;v.removeAttribute('muted');}catch(e){}},200);}
+                function stopTimer(){
+                    stopped=true;
+                    if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}
+                }
+                function unmuteAndPlay(v){
+                    try{
+                        if(v.muted||v.volume<1.0){v.muted=false;v.volume=1.0;v.removeAttribute('muted');}
+                        if(v.paused){
+                            var p=v.play();
+                            if(p&&typeof p.catch==='function'){
+                                p.catch(function(){try{v.muted=true;var p2=v.play();if(p2&&typeof p2.catch==='function')p2.catch(function(){});}catch(e){}});
+                            }
+                        }
+                    }catch(e){}
+                }
+                function notifyReady(v){
+                    if(!notified){
+                        notified=true;
+                        stopTimer();
+                        if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function')window.$JS_BRIDGE_NAME.onVideoDetected();
+                    }
+                    unmuteAndPlay(v);
                 }
                 function findBestVideo(d,hostFrame){
                     var best=null;if(!d)return null;
@@ -405,21 +457,26 @@ class WebViewController(
                         try{if(el.style){el.style.setProperty('overflow','visible','important');if(el!==d.body&&el!==d.documentElement)el.style.setProperty('z-index','2147483647','important');}}catch(e){}
                     }
                 }
-                function applyFullscreen(target){
+                function forceFullscreenStyle(target){
                     var v=target.video,d=target.doc,f=target.frame;
-                    if(!v.getAttribute('data-tvauto-bound')){
-                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');
-                        v.addEventListener('playing',function(){notifyAndUnmute(v);});
-                        v.addEventListener('canplay',function(){if(!v.paused)notifyAndUnmute(v);});
-                    }
                     if(v.getAttribute('data-tvauto-fs')!=='1'){
                         if(f&&f.style)f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;';
                         [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');}});
                         v.style.cssText='position:fixed!important;top:0!important;left:0!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;z-index:2147483647!important;background:#000!important;';
                         clearOcclusion(v,d);v.setAttribute('data-tvauto-fs','1');
                     }
+                }
+                function applyFullscreen(target){
+                    var v=target.video;
+                    if(!v.getAttribute('data-tvauto-bound')){
+                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');
+                        v.addEventListener('loadeddata',function(){if(v.readyState>=2){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.addEventListener('playing',function(){forceFullscreenStyle(target);notifyReady(v);});
+                        v.addEventListener('canplay',function(){if(v.readyState>=2){forceFullscreenStyle(target);notifyReady(v);}});
+                    }
+                    forceFullscreenStyle(target);
+                    if(v.readyState>=2){notifyReady(v);return true;}
                     if(v.paused){try{v.muted=true;var p=v.play();if(p&&typeof p.catch==='function')p.catch(function(){});}catch(e){}}
-                    if(v.readyState>=3&&!v.paused){notifyAndUnmute(v);return true;}
                     return false;
                 }
                 function tryClickPlay(d){
@@ -427,17 +484,27 @@ class WebViewController(
                         var btn=d.querySelector(PLAY_BTNS[i]);
                         if(btn&&btn.offsetParent!==null){
                             var ts=parseInt(btn.getAttribute('data-tvauto-ts')||'0',10);
-                            if(Date.now()-ts>2500){btn.setAttribute('data-tvauto-ts',String(Date.now()));try{btn.click();}catch(e){}}
+                            if(Date.now()-ts>2000){btn.setAttribute('data-tvauto-ts',String(Date.now()));try{btn.click();}catch(e){}}
                             return;
                         }
                     }
                 }
-                function tick(){
-                    var best=findBestVideo(document,null),ready=best?applyFullscreen(best):false;
-                    if(!ready)tryClickPlay(document);
-                    if(ready||Date.now()-startTs>=15000||++attempts>30){clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}
+                function scheduleNext(){
+                    if(stopped)return;
+                    var elapsed=Date.now()-startTs;
+                    if(elapsed>=20000){stopTimer();return;}
+                    var delay=elapsed<4000?150:800;
+                    window.__TIVIAUTO_RESIZE_TIMER__=setTimeout(tick,delay);
                 }
-                tick();window.__TIVIAUTO_RESIZE_TIMER__=setInterval(tick,500);
+                function tick(){
+                    if(stopped)return;
+                    var best=findBestVideo(document,null),ready=best?applyFullscreen(best):false;
+                    if(!ready){
+                        tryClickPlay(document);
+                        scheduleNext();
+                    }
+                }
+                tick();
             })();
         """.trimIndent()
     }

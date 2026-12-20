@@ -71,6 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var hasTriggeredStartupSync = false
     private var localWebServer: LocalWebServer? = null
     private var isImportInProgress = false
+    private var currentRatioLabel = "画面比例"
+    private var currentDecoderLabel = "解码切换"
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handlePickedLocalFile(uri)
@@ -246,8 +248,19 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchKeyEvent(event)
         }
         if (isManageDialogVisible()) {
-            if ((code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_MENU) && isDown) closeManageDialog()
-            return true
+            return when (code) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> {
+                    if (isDown && event.repeatCount == 0) closeManageDialog()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER -> super.dispatchKeyEvent(event)
+                else -> true
+            }
         }
         if (isDrawerVisible()) {
             if (code == KeyEvent.KEYCODE_BACK) {
@@ -421,13 +434,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupQuickBarButtons() {
         binding.btnQuickRatio.setOnClickListener {
-            val modeLabel = dualEngine.exoController.cycleResizeMode()
-            showToast(modeLabel)
+            cycleResizeModeAndNotify()
             resetOsdTimeout()
         }
         binding.btnQuickDecoder.setOnClickListener {
-            val decoderLabel = dualEngine.exoController.toggleDecoderMode()
-            showToast(decoderLabel)
+            toggleDecoderModeAndNotify()
             resetOsdTimeout()
         }
         binding.btnQuickSource.setOnClickListener {
@@ -445,6 +456,12 @@ class MainActivity : AppCompatActivity() {
     private fun setupManageDialogButtons() {
         binding.manageDialogOverlay.setOnClickListener { closeManageDialog() }
         binding.manageDialogCard.setOnClickListener { /* Consume taps inside card so overlay does not dismiss */ }
+        binding.btnManageRatio.setOnClickListener {
+            cycleResizeModeAndNotify()
+        }
+        binding.btnManageDecoder.setOnClickListener {
+            toggleDecoderModeAndNotify()
+        }
         binding.btnToggleRawMode.setOnClickListener {
             toggleRawMode()
             updateRawModeUi()
@@ -904,8 +921,30 @@ class MainActivity : AppCompatActivity() {
         binding.manageDialogOverlay.visibility = View.VISIBLE
         binding.manageDialogOverlay.bringToFront()
         updateRawModeUi()
+        updateManagePlaybackUi()
         startLocalWebServer()
-        binding.btnCloseManage.post { binding.btnToggleRawMode.requestFocus() }
+        binding.manageDialogCard.postDelayed({
+            if (isManageDialogVisible()) binding.btnToggleRawMode.requestFocus()
+        }, 50L)
+    }
+
+    private fun cycleResizeModeAndNotify() {
+        val modeLabel = dualEngine.exoController.cycleResizeMode()
+        currentRatioLabel = modeLabel
+        updateManagePlaybackUi()
+        showToast(modeLabel)
+    }
+
+    private fun toggleDecoderModeAndNotify() {
+        val decoderLabel = dualEngine.exoController.toggleDecoderMode()
+        currentDecoderLabel = decoderLabel
+        updateManagePlaybackUi()
+        showToast(decoderLabel)
+    }
+
+    private fun updateManagePlaybackUi() {
+        binding.btnManageRatio.text = currentRatioLabel
+        binding.btnManageDecoder.text = currentDecoderLabel
     }
 
     private fun closeManageDialog() {

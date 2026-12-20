@@ -668,6 +668,9 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center"
             android:clickable="false"
+            android:descendantFocusability="afterDescendants"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
             android:scrollbars="none">
 
             <LinearLayout
@@ -683,9 +686,9 @@
                 android:paddingHorizontal="18dp"
                 android:paddingVertical="12dp">
 
-                <!-- Left Column: Title + 140dp QR + LAN URL + Status Hint -->
+                <!-- Left Column: Title + 140dp QR + LAN URL + Hint + Compact Ratio/Decoder Row -->
                 <LinearLayout
-                    android:layout_width="210dp"
+                    android:layout_width="236dp"
                     android:layout_height="wrap_content"
                     android:gravity="center_horizontal"
                     android:orientation="vertical"
@@ -734,6 +737,56 @@
                         android:text="同 Wi-Fi 扫码管理线路、脚本与遥控"
                         android:textColor="@color/tivi_text_secondary"
                         android:textSize="11sp" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnManageRatio"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_focus_button"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:maxLines="1"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusRight="@id/btnManageDecoder"
+                            android:nextFocusUp="@id/btnCloseManage"
+                            android:paddingHorizontal="6dp"
+                            android:text="画面比例"
+                            android:textAllCaps="false"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textSize="12sp" />
+
+                        <Button
+                            android:id="@+id/btnManageDecoder"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_focus_button"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:maxLines="1"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusLeft="@id/btnManageRatio"
+                            android:nextFocusRight="@id/btnToggleRawMode"
+                            android:nextFocusUp="@id/btnCloseManage"
+                            android:paddingHorizontal="6dp"
+                            android:text="解码切换"
+                            android:textAllCaps="false"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <View
@@ -741,7 +794,7 @@
                     android:layout_height="match_parent"
                     android:background="#2694B3D6" />
 
-                <!-- Right Column: 5 Vertically Stacked Action Buttons -->
+                <!-- Right Column: 5 Vertically Stacked Action Buttons with Circular D-Pad Focus Chain -->
                 <LinearLayout
                     android:layout_width="188dp"
                     android:layout_height="wrap_content"
@@ -755,7 +808,11 @@
                         android:layout_height="wrap_content"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnSyncNow"
+                        android:nextFocusLeft="@id/btnManageDecoder"
+                        android:nextFocusUp="@id/btnCloseManage"
                         android:text="原始网页模式：关"
                         android:textAllCaps="false"
                         android:textColor="@color/tivi_text_primary"
@@ -768,7 +825,11 @@
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnOpenNativeImport"
+                        android:nextFocusLeft="@id/btnManageDecoder"
+                        android:nextFocusUp="@id/btnToggleRawMode"
                         android:text="同步订阅源"
                         android:textAllCaps="false"
                         android:textColor="@color/tivi_text_primary"
@@ -781,7 +842,11 @@
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnResetDefaults"
+                        android:nextFocusLeft="@id/btnManageDecoder"
+                        android:nextFocusUp="@id/btnSyncNow"
                         android:text="导入源/链接"
                         android:textAllCaps="false"
                         android:textColor="@color/tivi_accent_cyan"
@@ -795,7 +860,11 @@
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnCloseManage"
+                        android:nextFocusLeft="@id/btnManageDecoder"
+                        android:nextFocusUp="@id/btnOpenNativeImport"
                         android:text="恢复默认源"
                         android:textAllCaps="false"
                         android:textColor="#FFFF5C7A"
@@ -808,7 +877,11 @@
                         android:layout_marginTop="6dp"
                         android:background="@drawable/bg_focus_button"
                         android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnToggleRawMode"
+                        android:nextFocusLeft="@id/btnManageDecoder"
+                        android:nextFocusUp="@id/btnResetDefaults"
                         android:text="关闭"
                         android:textAllCaps="false"
                         android:textColor="@color/tivi_accent_cyan"
