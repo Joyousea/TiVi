@@ -479,8 +479,22 @@ class Repository private constructor(private val appContext: Context) {
         scriptsCache.clear()
         if (loadedScripts != null && scriptsFile.exists()) {
             scriptsCache.addAll(loadedScripts)
-            val ids = scriptsCache.mapTo(HashSet()) { it.id }
-            defaultScripts.forEach { if (ids.add(it.id)) { scriptsCache.add(it.copy()); scriptsDirty = true } }
+            val indexById = HashMap<String, Int>()
+            scriptsCache.forEachIndexed { idx, s -> indexById[s.id] = idx }
+            defaultScripts.forEach { def ->
+                val existingIdx = indexById[def.id]
+                if (existingIdx == null) {
+                    scriptsCache.add(def.copy())
+                    indexById[def.id] = scriptsCache.lastIndex
+                    scriptsDirty = true
+                } else {
+                    val cur = scriptsCache[existingIdx]
+                    if (def.id.startsWith("builtin_") && (cur.jsCode != def.jsCode || cur.matchPattern != def.matchPattern || cur.name != def.name)) {
+                        scriptsCache[existingIdx] = def.copy(enabled = cur.enabled)
+                        scriptsDirty = true
+                    }
+                }
+            }
         } else { scriptsCache.addAll(defaultScripts); scriptsDirty = true }
         if (scriptsDirty) persistScriptsLocked()
         emitScriptsLocked()
@@ -542,7 +556,26 @@ class Repository private constructor(private val appContext: Context) {
             if (idx == null) { channelsCache.add(incoming.deepCopy()); webIndex[key] = channelsCache.lastIndex; changed = true }
             else {
                 val existing = channelsCache[idx]; val merged = existing.sources.map { it.copy() }.toMutableList()
-                if (appendUniqueSources(merged, incoming.sources)) { channelsCache[idx] = existing.copy(sources = merged); changed = true }
+                var updated = appendUniqueSources(merged, incoming.sources)
+                val preferredUrl = incoming.sources.firstOrNull()?.url?.trim().orEmpty()
+                val curFirst = merged.firstOrNull()?.url?.trim().orEmpty()
+                val shouldPromote = preferredUrl.isNotBlank() && curFirst != preferredUrl && (
+                    (preferredUrl.contains("tv.cctv.com/live/") && curFirst.contains("yangshipin.cn")) ||
+                    curFirst.contains("hkatv.com/live") ||
+                    curFirst.contains("setn.com/Online.aspx") ||
+                    curFirst.contains("pts.org.tw/live.html") ||
+                    curFirst.contains("mnews.tw/live") ||
+                    (preferredUrl.contains("rthk.hk/tv/dtt") && curFirst.equals("https://www.rthk.hk/tv", ignoreCase = true))
+                )
+                if (shouldPromote) {
+                    val targetIdx = merged.indexOfFirst { it.url.trim() == preferredUrl }
+                    if (targetIdx > 0) {
+                        merged.add(0, merged.removeAt(targetIdx))
+                        for (j in merged.indices) merged[j] = merged[j].copy(label = "线路${j + 1}")
+                        updated = true
+                    }
+                }
+                if (updated) { channelsCache[idx] = existing.copy(sources = merged); changed = true }
             }
         }
         return changed
