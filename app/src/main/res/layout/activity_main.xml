@@ -13,7 +13,7 @@
         android:layout_height="match_parent"
         android:visibility="gone"
         app:resize_mode="fit"
-        app:surface_type="texture_view"
+        app:surface_type="surface_view"
         app:use_controller="false" />
 
     <WebView
@@ -871,7 +871,7 @@
                             android:focusableInTouchMode="true"
                             android:maxLines="1"
                             android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnManageWebRender"
+                            android:nextFocusDown="@id/btnManageWebSniff"
                             android:nextFocusLeft="@id/btnManageRatio"
                             android:nextFocusRight="@id/btnToggleRawMode"
                             android:nextFocusUp="@id/btnCloseManage"
@@ -882,25 +882,55 @@
                             android:textSize="12sp" />
                     </LinearLayout>
 
-                    <Button
-                        android:id="@+id/btnManageWebRender"
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="6dp"
-                        android:background="@drawable/bg_focus_button"
-                        android:ellipsize="end"
-                        android:focusable="true"
-                        android:focusableInTouchMode="true"
-                        android:maxLines="1"
-                        android:minHeight="48dp"
-                        android:nextFocusDown="@id/btnToggleRawMode"
-                        android:nextFocusRight="@id/btnToggleRawMode"
-                        android:nextFocusUp="@id/btnManageRatio"
-                        android:paddingHorizontal="8dp"
-                        android:text="网页渲染：标准"
-                        android:textAllCaps="false"
-                        android:textColor="@color/tivi_text_primary"
-                        android:textSize="12sp" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <Button
+                            android:id="@+id/btnManageWebRender"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_focus_button"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:maxLines="1"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusRight="@id/btnManageWebSniff"
+                            android:nextFocusUp="@id/btnManageRatio"
+                            android:paddingHorizontal="6dp"
+                            android:text="网页：硬件层"
+                            android:textAllCaps="false"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textSize="11sp" />
+
+                        <Button
+                            android:id="@+id/btnManageWebSniff"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:layout_weight="1"
+                            android:background="@drawable/bg_focus_button"
+                            android:ellipsize="end"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:maxLines="1"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusLeft="@id/btnManageWebRender"
+                            android:nextFocusRight="@id/btnToggleRawMode"
+                            android:nextFocusUp="@id/btnManageDecoder"
+                            android:paddingHorizontal="6dp"
+                            android:text="抓流：关"
+                            android:textAllCaps="false"
+                            android:textColor="@color/tivi_text_primary"
+                            android:textSize="11sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <View

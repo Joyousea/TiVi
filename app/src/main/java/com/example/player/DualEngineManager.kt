@@ -46,9 +46,13 @@ class DualEngineManager(
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+
+    @Volatile
+    private var autoNativeTakeoverEnabled: Boolean = prefs.getBoolean(KEY_AUTO_NATIVE_TAKEOVER, false)
 
     private val sessionCounter = AtomicLong(0L)
 
@@ -223,9 +227,31 @@ class DualEngineManager(
 
     fun getShortDecoderLabel(): String = exoController.getShortDecoderLabel()
 
-    fun toggleWebRenderCompatMode(): String = webController.toggleWebRenderCompatMode()
+    fun cycleWebRenderMode(): String = webController.cycleWebRenderMode()
 
     fun getWebRenderModeLabel(): String = webController.getWebRenderModeLabel()
+
+    fun getShortWebRenderModeLabel(): String = webController.getShortWebRenderModeLabel()
+
+    fun isAutoNativeTakeoverEnabled(): Boolean = autoNativeTakeoverEnabled
+
+    fun getAutoNativeTakeoverLabel(): String = if (autoNativeTakeoverEnabled) "网页抓流硬解：开" else "网页抓流硬解：关"
+
+    fun getShortAutoNativeTakeoverLabel(): String = if (autoNativeTakeoverEnabled) "抓流：开" else "抓流：关"
+
+    fun toggleAutoNativeTakeover(): String {
+        autoNativeTakeoverEnabled = !autoNativeTakeoverEnabled
+        prefs.edit().putBoolean(KEY_AUTO_NATIVE_TAKEOVER, autoNativeTakeoverEnabled).apply()
+        val label = getAutoNativeTakeoverLabel()
+        runOnMainImmediate {
+            if (!autoNativeTakeoverEnabled) {
+                webController.setSniffingEnabled(false)
+            } else if (currentEngineType == EngineType.WEB && !webController.isRawMode) {
+                webController.setSniffingEnabled(true)
+            }
+        }
+        return label
+    }
 
     private fun startSourceInternal(sourceIndex: Int, skipSniffCache: Boolean = false) {
         val channel = currentChannel ?: return
@@ -239,7 +265,7 @@ class DualEngineManager(
         attemptedIndices.add(sourceIndex)
 
         val resolvedEngine = resolveEngine(source)
-        val cached = if (resolvedEngine == EngineType.WEB && !skipSniffCache && !webController.isRawMode) {
+        val cached = if (resolvedEngine == EngineType.WEB && autoNativeTakeoverEnabled && !skipSniffCache && !webController.isRawMode) {
             getValidCachedSniff(source.url)
         } else {
             null
@@ -287,7 +313,7 @@ class DualEngineManager(
                 webController.load(
                     sessionId = sessionId,
                     source = source,
-                    enableStreamSniffing = !webController.isRawMode,
+                    enableStreamSniffing = autoNativeTakeoverEnabled && !webController.isRawMode,
                     ignoredUrls = ignored
                 )
             }
@@ -544,6 +570,8 @@ class DualEngineManager(
     }
 
     companion object {
+        private const val PREFS_NAME = "tiviauto_player_prefs"
+        private const val KEY_AUTO_NATIVE_TAKEOVER = "auto_native_takeover_enabled"
         const val OSD_NATIVE_TAKEOVER_NOTICE = "已转原生高清硬解"
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
         private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L

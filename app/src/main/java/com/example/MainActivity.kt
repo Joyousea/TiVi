@@ -76,7 +76,7 @@ class MainActivity : AppCompatActivity() {
     private var isImportInProgress = false
     private var currentRatioLabel = "画面比例"
     private var currentDecoderLabel = "解码切换"
-    private var currentWebRenderLabel = "网页渲染：标准"
+    private var currentWebRenderLabel = "网页：硬件层"
     private var curtainGeneration = 0L
     private val previewUpdateRunnable = Runnable { refreshImportPreview() }
 
@@ -195,7 +195,7 @@ class MainActivity : AppCompatActivity() {
         repository = Repository.getInstance(applicationContext)
         dualEngine = DualEngineManager(applicationContext, binding.playerView, binding.webView, repository, dualEngineListener)
         currentDecoderLabel = dualEngine.getDecoderModeLabel()
-        currentWebRenderLabel = dualEngine.getWebRenderModeLabel()
+        currentWebRenderLabel = dualEngine.getShortWebRenderModeLabel()
         updateManagePlaybackUi()
         setupDrawerRecyclerViews()
         setupQuickBarButtons()
@@ -481,6 +481,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnManageWebRender.setOnClickListener {
             toggleWebRenderModeAndNotify()
+        }
+        binding.btnManageWebSniff.setOnClickListener {
+            toggleWebSniffModeAndNotify()
         }
         binding.btnToggleRawMode.setOnClickListener {
             toggleRawMode()
@@ -1059,10 +1062,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleWebRenderModeAndNotify() {
-        val label = dualEngine.toggleWebRenderCompatMode()
-        currentWebRenderLabel = label
+        val fullLabel = dualEngine.cycleWebRenderMode()
+        currentWebRenderLabel = dualEngine.getShortWebRenderModeLabel()
         updateManagePlaybackUi()
-        showToast("已切换为$label")
+        showToast("已切换为$fullLabel")
+    }
+
+    private fun toggleWebSniffModeAndNotify() {
+        val fullLabel = dualEngine.toggleAutoNativeTakeover()
+        updateManagePlaybackUi()
+        showToast(fullLabel)
     }
 
     private fun updateManagePlaybackUi() {
@@ -1070,6 +1079,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnManageDecoder.text = "解码：${dualEngine.getShortDecoderLabel()}"
         binding.btnQuickDecoder.text = dualEngine.getShortDecoderLabel()
         binding.btnManageWebRender.text = currentWebRenderLabel
+        binding.btnManageWebSniff.text = dualEngine.getShortAutoNativeTakeoverLabel()
     }
 
     private fun closeManageDialog() {

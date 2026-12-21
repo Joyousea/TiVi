@@ -52,6 +52,17 @@ class WebViewController(
     }
 
     enum class UserAgentMode { DESKTOP, MOBILE }
+    enum class WebRenderMode(val label: String, val shortLabel: String, val layerType: Int) {
+        HARDWARE("网页渲染：硬件层", "网页：硬件层", View.LAYER_TYPE_HARDWARE),
+        NONE("网页渲染：直连无层", "网页：直连无层", View.LAYER_TYPE_NONE),
+        SOFTWARE("网页渲染：软渲染", "网页：软渲染", View.LAYER_TYPE_SOFTWARE);
+
+        fun next(): WebRenderMode = when (this) {
+            HARDWARE -> NONE
+            NONE -> SOFTWARE
+            SOFTWARE -> HARDWARE
+        }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = webView.context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -66,10 +77,10 @@ class WebViewController(
     @Volatile private var activeUserAgent: String = DESKTOP_CHROME_UA
     @Volatile var isRawMode: Boolean = false
         private set
-    @Volatile private var webCompatRenderEnabled: Boolean = prefs.getBoolean(KEY_WEB_COMPAT_RENDER, false)
+    @Volatile private var webRenderMode: WebRenderMode = loadInitialWebRenderMode(prefs)
     @Volatile private var isWebEnginePaused: Boolean = false
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
-    @Volatile private var sniffingEnabled: Boolean = true
+    @Volatile private var sniffingEnabled: Boolean = false
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
     @Volatile private var activeVideoObjectFit: String = "contain"
     @Volatile private var latestScripts: List<UserScript> = emptyList()
@@ -113,10 +124,6 @@ class WebViewController(
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
             allowContentAccess = false
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                // Disable offscreenPreRaster to avoid Chromium tile-cache tearing/stale mosaic during live video decoding.
-                offscreenPreRaster = false
-            }
             userAgentString = activeUserAgent
         }
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
@@ -167,22 +174,6 @@ class WebViewController(
                 }
             }
 
-            override fun onPageCommitVisible(view: WebView?, url: String?) {
-                super.onPageCommitVisible(view, url)
-                val targetUrl = url.orEmpty()
-                if (targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
-                val session = activeSessionId
-                val generation = loadGeneration.get()
-                runOnMainImmediate {
-                    if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
-                    currentUrl = targetUrl
-                    if (!isRawMode) {
-                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
-                        injectAppropriateScripts(session, targetUrl)
-                    }
-                }
-            }
-
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val targetUrl = url.orEmpty()
@@ -192,9 +183,7 @@ class WebViewController(
                 runOnMainImmediate {
                     if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
                     currentUrl = targetUrl
-                    if (!isRawMode) {
-                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
-                    }
+                    // Inject scripts only after page load completes (matches the proven no-artifact baseline; avoids racing player init).
                     injectAppropriateScripts(session, targetUrl)
                     if (isRawMode) notifyFirstFrameOnce(session)
                 }
@@ -251,7 +240,7 @@ class WebViewController(
         }
     }
 
-    fun load(sessionId: Long, source: StreamSource, enableStreamSniffing: Boolean = true, ignoredUrls: Set<String> = emptySet()) {
+    fun load(sessionId: Long, source: StreamSource, enableStreamSniffing: Boolean = false, ignoredUrls: Set<String> = emptySet()) {
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
@@ -350,21 +339,20 @@ class WebViewController(
         runOnMainImmediate {
             webView.alpha = 1f
             updateWebViewFocusability()
-            if (enabled) {
-                runCatching { webView.evaluateJavascript(RESTORE_VIEWPORT_AND_FLAT_CSS_JS, null) }
-            }
             if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) webView.reload()
         }
     }
 
-    fun isWebRenderCompatEnabled(): Boolean = webCompatRenderEnabled
+    fun isWebRenderCompatEnabled(): Boolean = webRenderMode != WebRenderMode.HARDWARE
 
-    fun getWebRenderModeLabel(): String = if (webCompatRenderEnabled) WEB_RENDER_LABEL_COMPAT else WEB_RENDER_LABEL_STANDARD
+    fun getWebRenderModeLabel(): String = webRenderMode.label
 
-    fun toggleWebRenderCompatMode(): String {
-        webCompatRenderEnabled = !webCompatRenderEnabled
-        prefs.edit().putBoolean(KEY_WEB_COMPAT_RENDER, webCompatRenderEnabled).apply()
-        val label = getWebRenderModeLabel()
+    fun getShortWebRenderModeLabel(): String = webRenderMode.shortLabel
+
+    fun cycleWebRenderMode(): String {
+        webRenderMode = webRenderMode.next()
+        prefs.edit().putString(KEY_WEB_RENDER_MODE, webRenderMode.name).apply()
+        val label = webRenderMode.label
         runOnMainImmediate {
             applyWebLayerType()
             if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && webView.visibility == View.VISIBLE) {
@@ -375,8 +363,7 @@ class WebViewController(
     }
 
     private fun applyWebLayerType() {
-        val layerType = if (webCompatRenderEnabled) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE
-        runCatching { webView.setLayerType(layerType, null) }
+        runCatching { webView.setLayerType(webRenderMode.layerType, null) }
     }
 
     fun runWhenVisualFrameCommitted(onCommitted: () -> Unit) {
@@ -446,7 +433,7 @@ class WebViewController(
                 val fit = activeVideoObjectFit
                 runCatching {
                     webView.evaluateJavascript(
-                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('top','0','important');v.style.setProperty('left','0','important');v.style.setProperty('right','0','important');v.style.setProperty('bottom','0','important');v.style.setProperty('width','100%','important');v.style.setProperty('height','100%','important');v.style.setProperty('object-fit','$fit','important');}});})();",
+                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('top','0','important');v.style.setProperty('left','0','important');v.style.setProperty('right','0','important');v.style.setProperty('bottom','0','important');v.style.setProperty('width','100vw','important');v.style.setProperty('height','100vh','important');v.style.setProperty('object-fit','$fit','important');}});})();",
                         null
                     )
                 }
@@ -497,12 +484,11 @@ class WebViewController(
 
     private fun injectAppropriateScripts(sessionId: Long, url: String) {
         if (isRawMode) {
-            runCatching { webView.evaluateJavascript(RESTORE_VIEWPORT_AND_FLAT_CSS_JS, null) }
             callbacks.onScriptEvaluated(sessionId, scriptName = null, rawMode = true)
             return
         }
         val fit = activeVideoObjectFit
-        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';$VIEWPORT_AND_FLAT_CSS_BOOTSTRAP_JS", null) }
+        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';", null) }
         val matched = findMatchingUserScripts(url, latestScripts)
         if (matched.isNotEmpty()) {
             for (s in matched) {
@@ -588,11 +574,14 @@ class WebViewController(
 
     companion object {
         private const val PREFS_NAME = "tiviauto_player_prefs"
-        private const val KEY_WEB_COMPAT_RENDER = "web_compat_software_layer"
+        private const val KEY_WEB_RENDER_MODE = "web_render_layer_mode"
         private const val VISUAL_STATE_FALLBACK_MS = 220L
-        const val WEB_RENDER_LABEL_STANDARD = "网页渲染：标准"
-        const val WEB_RENDER_LABEL_COMPAT = "网页渲染：防花屏"
         private const val ABOUT_BLANK = "about:blank"
+
+        private fun loadInitialWebRenderMode(prefs: android.content.SharedPreferences): WebRenderMode {
+            val saved = prefs.getString(KEY_WEB_RENDER_MODE, null)
+            return WebRenderMode.values().firstOrNull { it.name == saved } ?: WebRenderMode.HARDWARE
+        }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 12_000L
         const val DESKTOP_CHROME_UA =
@@ -687,101 +676,9 @@ class WebViewController(
                 "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}" +
                 "if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}"
 
-        private const val VIEWPORT_AND_FLAT_CSS_BOOTSTRAP_JS =
-            "(function(){" +
-                "try{var vp=document.querySelector('meta[name=\"viewport\"]');" +
-                "if(!vp){vp=document.createElement('meta');vp.name='viewport';vp.setAttribute('data-tvauto-created-vp','1');(document.head||document.documentElement).appendChild(vp);}" +
-                "else if(!vp.hasAttribute('data-tvauto-orig-vp')){vp.setAttribute('data-tvauto-orig-vp',vp.getAttribute('content')||'');}" +
-                "vp.setAttribute('content','width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no');}catch(e){}" +
-                "try{var sid='__tvauto_flat_video_style';if(!document.getElementById(sid)){" +
-                "var st=document.createElement('style');st.id=sid;" +
-                "st.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;}video{box-sizing:border-box!important;border:0!important;outline:0!important;border-radius:0!important;clip-path:none!important;filter:none!important;-webkit-filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;mix-blend-mode:normal!important;transition:none!important;animation:none!important;will-change:auto!important;image-rendering:auto!important;}';" +
-                "(document.head||document.documentElement).appendChild(st);}}catch(e){}" +
-                "})();"
-
-        private const val RESTORE_VIEWPORT_AND_FLAT_CSS_JS =
-            "(function(){" +
-                "try{var st=document.getElementById('__tvauto_flat_video_style');if(st&&st.parentNode)st.parentNode.removeChild(st);}catch(e){}" +
-                "try{var vp=document.querySelector('meta[name=\"viewport\"]');if(vp){" +
-                "if(vp.getAttribute('data-tvauto-created-vp')==='1'&&vp.parentNode){vp.parentNode.removeChild(vp);}" +
-                "else if(vp.hasAttribute('data-tvauto-orig-vp')){vp.setAttribute('content',vp.getAttribute('data-tvauto-orig-vp')||'');vp.removeAttribute('data-tvauto-orig-vp');}}}catch(e){}" +
-                "})();"
-
         private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
 
-        // Early JS capture hook injected at page start & commit-visible to sniff fetch/XHR/media URLs & JSON configs before onPageFinished
-        private val EARLY_CAPTURE_BOOTSTRAP_JS = """
-            (function(){
-                if(window.__TIVIAUTO_CAPTURE_HOOKED__)return;
-                window.__TIVIAUTO_CAPTURE_HOOKED__=true;
-                var STREAM_RE=/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|flv|mpd)(?:\?[^\s"'<>\\]*)?/i;
-                var ESC_RE=/https?:\\\/\\\/[^\s"'<>]+\.(?:m3u8|flv|mpd)(?:\?[^\s"'<>]*)?/i;
-                function report(u){
-                    if(!u||typeof u!=='string')return;
-                    var clean=u.replace(/\\\//g,'/').replace(/\\u0026/gi,'&').trim();
-                    if(/^https?:\/\//i.test(clean)&&/\.(m3u8|flv|mpd)(\?|#|$)|[?&](format|type|ext|output|stream_type)=(m3u8|flv|hls|mpd)/i.test(clean)){
-                        try{if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamSniffed==='function')window.$JS_BRIDGE_NAME.onStreamSniffed(clean);}catch(e){}
-                    }
-                }
-                function scanText(txt){
-                    if(!txt||typeof txt!=='string'||txt.length>200000)return;
-                    var m=STREAM_RE.exec(txt);if(m&&m[0]){report(m[0]);return;}
-                    var em=ESC_RE.exec(txt);if(em&&em[0])report(em[0]);
-                }
-                try{
-                    if(window.fetch){
-                        var origFetch=window.fetch;
-                        window.fetch=function(input,init){
-                            try{var u=typeof input==='string'?input:(input&&input.url);report(u);}catch(e){}
-                            return origFetch.apply(this,arguments).then(function(resp){
-                                try{
-                                    var ct=(resp.headers&&resp.headers.get('content-type'))||'';
-                                    if(ct.indexOf('json')>=0||ct.indexOf('mpegurl')>=0||ct.indexOf('text')>=0){
-                                        resp.clone().text().then(scanText).catch(function(){});
-                                    }
-                                }catch(e){}
-                                return resp;
-                            });
-                        };
-                    }
-                }catch(e){}
-                try{
-                    if(window.XMLHttpRequest){
-                        var origOpen=XMLHttpRequest.prototype.open;
-                        var origSend=XMLHttpRequest.prototype.send;
-                        XMLHttpRequest.prototype.open=function(method,url){
-                            try{this.__tvauto_url=url;report(url);}catch(e){}
-                            return origOpen.apply(this,arguments);
-                        };
-                        XMLHttpRequest.prototype.send=function(){
-                            try{
-                                this.addEventListener('load',function(){
-                                    try{if(this.responseType===''||this.responseType==='text')scanText(this.responseText);}catch(e){}
-                                });
-                            }catch(e){}
-                            return origSend.apply(this,arguments);
-                        };
-                    }
-                }catch(e){}
-                try{
-                    var desc=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
-                    if(desc&&desc.set){
-                        Object.defineProperty(HTMLMediaElement.prototype,'src',{
-                            configurable:true,
-                            get:desc.get,
-                            set:function(val){try{report(String(val));}catch(e){}return desc.set.call(this,val);}
-                        });
-                    }
-                }catch(e){}
-                try{
-                    document.querySelectorAll('script:not([src])').forEach(function(sc){
-                        if(sc.textContent&&sc.textContent.indexOf('m3u8')>=0)scanText(sc.textContent);
-                    });
-                }catch(e){}
-            })();
-        """.trimIndent()
-
-        // High-frequency initial polling (120ms for first 3s, 400ms to 8s, then 800ms) + MutationObserver + stream reporting
+        // Clean baseline fullscreen hijacking (no fetch/XHR/video.src monkey-patching and no forced viewport overrides)
         private val UNIVERSAL_VIDEO_RESIZE_JS = """
             (function(){
                 if(window.__TIVIAUTO_INJECTED__||window.__TIVIAUTO_RESIZE_ACTIVE__)return;
@@ -792,15 +689,6 @@ class WebViewController(
                     stopped=true;
                     if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}
                     if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}
-                }
-                function reportVideoSrc(v){
-                    try{
-                        var u=v.currentSrc||v.src||'';
-                        if(!u){var s=v.querySelector('source[src]');if(s)u=s.getAttribute('src')||'';}
-                        if(u&&/^https?:\/\//i.test(u)&&window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamSniffed==='function'){
-                            window.$JS_BRIDGE_NAME.onStreamSniffed(u);
-                        }
-                    }catch(e){}
                 }
                 function unmuteAndPlay(v){
                     try{
@@ -814,18 +702,11 @@ class WebViewController(
                     }catch(e){}
                 }
                 function notifyReady(v){
-                    if(v)reportVideoSrc(v);
                     if(!notified){
                         notified=true;
                         stopTimer();
-                        var emit=function(){
-                            if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function')window.$JS_BRIDGE_NAME.onVideoDetected();
-                        };
-                        if(v&&typeof v.requestVideoFrameCallback==='function'){
-                            try{v.requestVideoFrameCallback(function(){setTimeout(emit,60);});}catch(e){setTimeout(emit,120);}
-                            setTimeout(emit,650);
-                        }else{
-                            setTimeout(emit,120);
+                        if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function'){
+                            window.$JS_BRIDGE_NAME.onVideoDetected();
                         }
                     }
                     if(v)unmuteAndPlay(v);
@@ -850,7 +731,7 @@ class WebViewController(
                         var f=frames[i],src=(f.getAttribute('src')||'').toLowerCase();
                         if(src.indexOf('brochure')>=0||src.indexOf('banner')>=0)continue;
                         if(f.getAttribute('data-tvauto-fs')!=='1'&&f.style){
-                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;transform:none!important;filter:none!important;border-radius:0!important;';
+                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;border:0!important;z-index:2147483647!important;background:#000!important;';
                             clearOcclusion(f,d);
                             f.setAttribute('data-tvauto-fs','1');
                         }
@@ -865,16 +746,10 @@ class WebViewController(
                         try{
                             if(!el.style)continue;
                             var cs=win.getComputedStyle?win.getComputedStyle(el):null;
-                            if(!cs)continue;
-                            if(cs.overflow&&cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
-                            if(cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
-                            if(cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
-                            if(cs.filter&&cs.filter!=='none')el.style.setProperty('filter','none','important');
-                            if(cs.backdropFilter&&cs.backdropFilter!=='none')el.style.setProperty('backdrop-filter','none','important');
-                            if(cs.perspective&&cs.perspective!=='none')el.style.setProperty('perspective','none','important');
-                            if(cs.contain&&cs.contain!=='none')el.style.setProperty('contain','none','important');
-                            if(cs.willChange&&cs.willChange!=='auto')el.style.setProperty('will-change','auto','important');
-                            if(cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','auto','important');
+                            if(!cs||cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
+                            if(cs&&cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
+                            if(cs&&cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
+                            if(cs&&cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','auto','important');
                         }catch(e){}
                     }
                 }
@@ -883,23 +758,22 @@ class WebViewController(
                     var fit=window.__TVAUTO_OBJECT_FIT__||'contain';
                     if(v.getAttribute('data-tvauto-fs')!=='1'){
                         if(f&&f.style&&f.getAttribute('data-tvauto-fs')!=='1'){
-                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;transform:none!important;filter:none!important;';
+                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;border:0!important;z-index:2147483646!important;background:#000!important;';
                             f.setAttribute('data-tvauto-fs','1');
                         }
-                        [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');root.style.setProperty('width','100%','important');root.style.setProperty('height','100%','important');}});
-                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important;border:0!important;outline:0!important;border-radius:0!important;clip-path:none!important;transform:none!important;filter:none!important;backdrop-filter:none!important;mix-blend-mode:normal!important;transition:none!important;animation:none!important;opacity:1!important;visibility:visible!important;display:block!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;will-change:auto!important;image-rendering:auto!important;';
-                        clearOcclusion(v,d);v.setAttribute('data-tvauto-fs','1');
+                        [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');}});
+                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100vw!important;height:100vh!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;';
+                        clearOcclusion(v,d);
+                        v.setAttribute('data-tvauto-fs','1');
                     }
                 }
                 function applyFullscreen(target){
                     var v=target.video;
-                    reportVideoSrc(v);
                     if(!v.getAttribute('data-tvauto-bound')){
-                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');v.setAttribute('disableRemotePlayback','true');
+                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');
                         v.addEventListener('loadeddata',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                         v.addEventListener('playing',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                         v.addEventListener('canplay',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
-                        v.addEventListener('resize',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                     }
                     forceFullscreenStyle(target);
                     if(hasDecodedVideoFrame(v)){notifyReady(v);return true;}
@@ -920,7 +794,7 @@ class WebViewController(
                     if(stopped)return;
                     var elapsed=Date.now()-startTs;
                     if(elapsed>=18000){stopTimer();return;}
-                    var delay=elapsed<3000?120:(elapsed<8000?400:800);
+                    var delay=elapsed<4000?150:800;
                     window.__TIVIAUTO_RESIZE_TIMER__=setTimeout(tick,delay);
                 }
                 function tick(){
