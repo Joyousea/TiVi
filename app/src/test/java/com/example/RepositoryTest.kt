@@ -433,7 +433,11 @@ class RepositoryTest {
         assertTrue("Expected news channels", news.size >= 15)
         assertTrue("Expected kids channels", kids.size >= 15)
 
-        assertNotNull(news.firstOrNull { it.name == "半岛电视台 Al Jazeera" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(news.firstOrNull {
+            it.name == "半岛电视台 Al Jazeera" &&
+                it.sources.first().engine == EngineType.EXO &&
+                it.sources.first().referer == "https://www.aljazeera.com/"
+        })
         assertNotNull(news.firstOrNull { it.name == "德国之声 DW English" && it.sources.size >= 2 })
         assertNotNull(news.firstOrNull { it.name == "法兰西24 France 24" && it.sources.first().engine == EngineType.EXO })
         assertNotNull(news.firstOrNull { it.name == "无綫新闻 TVB News" && it.sources.first().engine == EngineType.WEB })
@@ -455,7 +459,12 @@ class RepositoryTest {
         ytUrls.forEach { url ->
             val matched = repo.findMatchingScripts(url)
             assertTrue("Missing YouTube script for $url", matched.isNotEmpty())
-            assertTrue("Script for $url missing live-chat drop", matched.first().jsCode.contains("dropChatFrames"))
+            val code = matched.first().jsCode
+            assertTrue("Script for $url missing live-chat drop", code.contains("dropChatFrames"))
+            assertTrue("Script for $url missing ad fast-skip", code.contains("skipOrAccelerateAd"))
+            assertTrue("Script for $url missing smooth quality cap", code.contains("applySmoothQuality"))
+            assertTrue("Script for $url missing live-edge sync", code.contains("jumpLiveEdgeIfLagging"))
+            assertTrue("Script for $url missing stall failover", code.contains("onPlaybackStalled"))
         }
     }
 }

@@ -609,6 +609,19 @@ class WebViewController(
                 }
             }
         }
+
+        @JavascriptInterface
+        fun onPlaybackStalled(reason: String?) {
+            val session = activeSessionId
+            val generation = loadGeneration.get()
+            val msg = reason?.trim()?.takeIf { it.isNotBlank() } ?: "画面卡顿，正在切换线路"
+            mainHandler.post {
+                if (session == activeSessionId && generation == loadGeneration.get() && !isRawMode) {
+                    cancelPageTimeout()
+                    callbacks.onStreamError(session, msg)
+                }
+            }
+        }
     }
 
     companion object {
@@ -664,9 +677,15 @@ class WebViewController(
             "/live_chat",
             "/youtubei/v1/live_chat/",
             "/youtubei/v1/log_event",
+            "/youtubei/v1/player/ad_break",
+            "/youtubei/v1/feedback",
+            "/youtubei/v1/notification/",
+            "/pagead/",
+            "/get_midroll_info",
             "/api/stats/",
             "/ptracking",
-            "/generate_204"
+            "/generate_204",
+            "/error_204"
         )
 
         fun isNonSniffablePage(rawUrl: String): Boolean {

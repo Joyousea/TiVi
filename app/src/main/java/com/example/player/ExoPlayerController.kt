@@ -342,6 +342,17 @@ class ExoPlayerController(
         if (!mimeType.isNullOrBlank()) {
             mediaItemBuilder.setMimeType(mimeType)
         }
+        if (mimeType == MimeTypes.APPLICATION_M3U8) {
+            mediaItemBuilder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                    .setMinOffsetMs(LIVE_MIN_OFFSET_MS)
+                    .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                    .setMinPlaybackSpeed(LIVE_MIN_SPEED)
+                    .setMaxPlaybackSpeed(LIVE_MAX_SPEED)
+                    .build()
+            )
+        }
 
         val mediaItem = mediaItemBuilder.build()
         val errorPolicy = DefaultLoadErrorHandlingPolicy(MIN_LOADABLE_RETRY_COUNT)
@@ -528,6 +539,11 @@ class ExoPlayerController(
         private const val LIVE_MAX_BUFFER_MS = 45_000
         private const val LIVE_PLAYBACK_BUFFER_MS = 1_500
         private const val LIVE_REBUFFER_MS = 3_500
+        private const val LIVE_TARGET_OFFSET_MS = 6_000L
+        private const val LIVE_MIN_OFFSET_MS = 3_000L
+        private const val LIVE_MAX_OFFSET_MS = 15_000L
+        private const val LIVE_MIN_SPEED = 0.97f
+        private const val LIVE_MAX_SPEED = 1.03f
         private const val MIN_LOADABLE_RETRY_COUNT = 3
         private const val DEFAULT_ACCEPT_HEADER = "*/*"
         private const val MAX_ERROR_MESSAGE_LENGTH = 36

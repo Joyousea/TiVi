@@ -194,6 +194,7 @@ http://l.cztvcloud.com/channels/lantian/SXlongquan1/720p.m3u8
 #EXTINF:-1 group-title="地方频道",上虞综合
 http://l.cztvcloud.com/channels/lantian/SXshangyu1/720p.m3u8
 #EXTINF:-1 group-title="新闻频道",半岛电视台 Al Jazeera
+#EXTVLCOPT:http-referrer=https://www.aljazeera.com/
 https://live-hls-web-aje.getaj.net/AJE/index.m3u8
 #EXTINF:-1 group-title="新闻频道",德国之声 DW English
 https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/master.m3u8
