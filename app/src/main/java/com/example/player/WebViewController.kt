@@ -198,8 +198,11 @@ class WebViewController(
                 val isYouTubeWatchNav = targetUrl.contains("youtube.com/watch", true) &&
                     (!previous.contains("youtube.com/watch", true) ||
                         targetUrl.substringAfter("v=", "").substringBefore("&") != previous.substringAfter("v=", "").substringBefore("&"))
+                val isYouTubeLiveOrVideosNav = targetUrl.contains("youtube.com/", true) &&
+                    (targetUrl.contains("/live", true) || targetUrl.contains("/videos", true)) &&
+                    previous != targetUrl && !previous.contains("/watch", true)
                 val isLivePathNav = targetUrl.contains("/live", true) && !previous.contains("/live", true)
-                if (isYouTubeWatchNav || isLivePathNav) {
+                if (isYouTubeWatchNav || isYouTubeLiveOrVideosNav || isLivePathNav) {
                     val session = activeSessionId
                     val generation = loadGeneration.get()
                     runOnMainImmediate {
@@ -649,8 +652,22 @@ class WebViewController(
             if (PROTECTED_WEB_EXTS.any { path.endsWith(it) }) return false
             val host = uri.host?.lowercase().orEmpty()
             if (host.isBlank()) return false
+            if ((host.contains("youtube.com") || host.contains("youtube-nocookie.com")) &&
+                YOUTUBE_BLOAT_PATHS.any { path.startsWith(it) }
+            ) {
+                return true
+            }
             return AD_HOST_KEYWORDS.any { host.contains(it) }
         }
+
+        private val YOUTUBE_BLOAT_PATHS = listOf(
+            "/live_chat",
+            "/youtubei/v1/live_chat/",
+            "/youtubei/v1/log_event",
+            "/api/stats/",
+            "/ptracking",
+            "/generate_204"
+        )
 
         fun isNonSniffablePage(rawUrl: String): Boolean {
             val lower = rawUrl.trim().lowercase()

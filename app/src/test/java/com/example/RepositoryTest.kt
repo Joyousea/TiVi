@@ -222,6 +222,10 @@ class RepositoryTest {
     @Test
     fun `initialize performs atomic incremental migration while preserving custom entries`() = runBlocking(Dispatchers.IO) {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val instanceField = Repository::class.java.getDeclaredField("instance").apply {
+            isAccessible = true
+        }
+        instanceField.set(null, null)
         val repo = Repository.getInstance(context)
         val gson = com.google.gson.Gson()
         val customSub = "https://custom.example.com/my.m3u"
@@ -280,6 +284,7 @@ class RepositoryTest {
             assertEquals(Repository.OFFICIAL_WEB_GROUP, channels.first().group)
         } finally {
             repo.resetToDefaults()
+            instanceField.set(null, null)
         }
     }
 
@@ -410,6 +415,47 @@ class RepositoryTest {
             val matched = repo.findMatchingScripts(url)
             assertTrue("Missing dedicated script for $url", matched.isNotEmpty())
             assertTrue("Script for $url missing guard", matched.first().jsCode.contains("__TVAUTO_SITE_INJECTED__"))
+        }
+    }
+
+    @Test
+    fun `news and kids groups include DreamWorks, HK TW news, and YouTube scripts without altering existing groups`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        val channels = repo.getChannelsSnapshot()
+        assertEquals(channels.map { it.name }.distinct().size, channels.size)
+        assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+
+        val news = channels.filter { it.group == Repository.GROUP_NEWS }
+        val kids = channels.filter { it.group == Repository.GROUP_KIDS }
+        assertTrue("Expected news channels", news.size >= 15)
+        assertTrue("Expected kids channels", kids.size >= 15)
+
+        assertNotNull(news.firstOrNull { it.name == "半岛电视台 Al Jazeera" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(news.firstOrNull { it.name == "德国之声 DW English" && it.sources.size >= 2 })
+        assertNotNull(news.firstOrNull { it.name == "法兰西24 France 24" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(news.firstOrNull { it.name == "无綫新闻 TVB News" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(news.firstOrNull { it.name == "有线新闻 HOY 76" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(news.firstOrNull { it.name == "台视新闻 TTV News" && it.sources.size >= 2 })
+
+        assertNotNull(kids.firstOrNull { it.name == "梦工厂动画（直连）" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(kids.firstOrNull { it.name == "梦工厂动画 DreamWorksTV" && it.sources.first().engine == EngineType.WEB && it.sources.size >= 2 })
+        assertNotNull(kids.firstOrNull { it.name == "Peacock Kids 梦工厂精选" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "PBS Kids" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(kids.firstOrNull { it.name == "东森幼幼 YOYO TV" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "宝宝巴士 BabyBus" && it.sources.first().engine == EngineType.WEB })
+
+        val ytUrls = listOf(
+            "https://www.youtube.com/@DreamWorksTV/live",
+            "https://www.youtube-nocookie.com/embed/abc",
+            "https://youtu.be/abc123"
+        )
+        ytUrls.forEach { url ->
+            val matched = repo.findMatchingScripts(url)
+            assertTrue("Missing YouTube script for $url", matched.isNotEmpty())
+            assertTrue("Script for $url missing live-chat drop", matched.first().jsCode.contains("dropChatFrames"))
         }
     }
 }

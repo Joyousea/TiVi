@@ -471,6 +471,7 @@ class DualEngineManager(
                     add("www.youtube.com")
                     add("www.youtube-nocookie.com")
                     add("manifest.googlevideo.com")
+                    add("i.ytimg.com")
                 }
             }
         }
