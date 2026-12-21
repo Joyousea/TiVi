@@ -456,9 +456,25 @@ class DualEngineManager(
     }
 
     private fun prewarmDnsForChannel(channel: Channel) {
-        val hosts = channel.sources.mapNotNull { src ->
+        val baseHosts = channel.sources.mapNotNull { src ->
             runCatching { Uri.parse(src.url).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
-        }.distinct()
+        }
+        val extraHosts = buildList {
+            for (h in baseHosts) {
+                if (h.contains("rthk.hk")) {
+                    add("rthktv31-live.akamaized.net")
+                    add("rthktv32-live.akamaized.net")
+                }
+                if (h.contains("youtube.com") || h.contains("youtube-nocookie.com") || h.contains("youtu.be") ||
+                    HK_TW_NEWS_DOMAINS.any { h.contains(it) }
+                ) {
+                    add("www.youtube.com")
+                    add("www.youtube-nocookie.com")
+                    add("manifest.googlevideo.com")
+                }
+            }
+        }
+        val hosts = (baseHosts + extraHosts).distinct()
         if (hosts.isEmpty()) return
         val now = System.currentTimeMillis()
         scope.launch {
@@ -576,5 +592,15 @@ class DualEngineManager(
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
         private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L
         private const val DNS_PREWARM_TTL_MS = 5L * 60L * 1000L
+        private val HK_TW_NEWS_DOMAINS = listOf(
+            "tvbs.com.tw",
+            "ebc.net.tw",
+            "ftvnews.com.tw",
+            "setn.com",
+            "ctinews.com",
+            "pts.org.tw",
+            "mnews.tw",
+            "hkatv.com"
+        )
     }
 }

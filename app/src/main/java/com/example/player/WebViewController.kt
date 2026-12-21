@@ -195,7 +195,9 @@ class WebViewController(
                 if (isRawMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 val previous = currentUrl
                 if (targetUrl == previous) return
-                val isYouTubeWatchNav = targetUrl.contains("youtube.com/watch", true) && !previous.contains("youtube.com/watch", true)
+                val isYouTubeWatchNav = targetUrl.contains("youtube.com/watch", true) &&
+                    (!previous.contains("youtube.com/watch", true) ||
+                        targetUrl.substringAfter("v=", "").substringBefore("&") != previous.substringAfter("v=", "").substringBefore("&"))
                 val isLivePathNav = targetUrl.contains("/live", true) && !previous.contains("/live", true)
                 if (isYouTubeWatchNav || isLivePathNav) {
                     val session = activeSessionId
@@ -423,8 +425,9 @@ class WebViewController(
 
     fun setPaused(paused: Boolean) {
         runOnMainImmediate {
+            val flag = if (paused) "true" else "false"
             val act = if (paused) "m.pause()" else "m.play()"
-            webView.evaluateJavascript("(function(){function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{$act;}catch(e){}});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
+            webView.evaluateJavascript("(function(){window.__TVAUTO_USER_PAUSED__=$flag;function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{$act;}catch(e){}});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
         }
     }
 
@@ -632,7 +635,10 @@ class WebViewController(
             "pagead", "adservice", "adserver", "adsystem", "adsrvr", "adnxs", "admob",
             "taboola", "outbrain", "moatads", "scorecardresearch", "criteo",
             "amazon-adsystem", "pos.baidu.com", "cpro.baidu.com", "tanx.com",
-            "allyes.com", "mediav.com", "admaster.com.cn", "miaozhen.com", "cnzz.com", "51.la"
+            "allyes.com", "mediav.com", "admaster.com.cn", "miaozhen.com", "cnzz.com", "51.la",
+            "popin.cc", "dable.io", "innity.com", "onead.com.tw", "clickforce.com.tw",
+            "holmesmind.com", "avivid.ai", "likr.com.tw", "bridgewell.com",
+            "hotjar.com", "clarity.ms"
         )
         private val AD_OR_SEGMENT_PATH_REGEX = Regex("""(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""", RegexOption.IGNORE_CASE)
 
@@ -704,9 +710,10 @@ class WebViewController(
         }
 
         private const val RESET_SCRIPT_LOCKS_JS =
-            "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;" +
+            "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;window.__TVAUTO_USER_PAUSED__=false;" +
                 "if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
                 "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}" +
+                "if(window.__TVAUTO_YT_KEEPALIVE__){clearInterval(window.__TVAUTO_YT_KEEPALIVE__);window.__TVAUTO_YT_KEEPALIVE__=null;}" +
                 "if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}"
 
         private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"

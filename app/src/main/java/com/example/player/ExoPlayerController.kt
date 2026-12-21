@@ -17,13 +17,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.StreamSource
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import java.net.URI
@@ -81,6 +85,7 @@ class ExoPlayerController(
     private var activeResolvedUrl: String = ""
     private var activeMimeType: String? = null
     private var hasRetriedWithoutMimeType: Boolean = false
+    private var hasRenderedFirstFrame: Boolean = false
     private var forbiddenRetryCandidates: List<RequestHeaders> = emptyList()
     private var forbiddenRetryIndex: Int = 0
     private var bufferingTimeoutRunnable: Runnable? = null
@@ -88,6 +93,7 @@ class ExoPlayerController(
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
             val session = activeSessionId
+            hasRenderedFirstFrame = true
             cancelBufferingTimeout()
             callbacks.onLoadingStateChanged(session, false)
             callbacks.onFirstFrameRendered(session)
@@ -191,7 +197,17 @@ class ExoPlayerController(
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(codecSelector)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ LIVE_MIN_BUFFER_MS,
+                /* maxBufferMs = */ LIVE_MAX_BUFFER_MS,
+                /* bufferForPlaybackMs = */ LIVE_PLAYBACK_BUFFER_MS,
+                /* bufferForPlaybackAfterRebufferMs = */ LIVE_REBUFFER_MS
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
         return ExoPlayer.Builder(appContext, renderersFactory)
+            .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -300,6 +316,7 @@ class ExoPlayerController(
             activeResolvedUrl = resolvedUrl
             activeMimeType = preferredMimeType
             hasRetriedWithoutMimeType = false
+            hasRenderedFirstFrame = false
             hasAutoFallenBackToSoftware = false
             forbiddenRetryCandidates = buildForbiddenRetryCandidates(
                 streamUrl = resolvedUrl,
@@ -326,9 +343,19 @@ class ExoPlayerController(
             mediaItemBuilder.setMimeType(mimeType)
         }
 
-        val mediaSource = DefaultMediaSourceFactory(appContext)
-            .setDataSourceFactory(dataSourceFactory)
-            .createMediaSource(mediaItemBuilder.build())
+        val mediaItem = mediaItemBuilder.build()
+        val errorPolicy = DefaultLoadErrorHandlingPolicy(MIN_LOADABLE_RETRY_COUNT)
+        val mediaSource = if (mimeType == MimeTypes.APPLICATION_M3U8) {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(mediaItem)
+        } else {
+            DefaultMediaSourceFactory(appContext)
+                .setDataSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(mediaItem)
+        }
 
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
@@ -391,6 +418,7 @@ class ExoPlayerController(
             activeOrigin = ""
             activeExtraHeaders = emptyMap()
             hasRetriedWithoutMimeType = false
+            hasRenderedFirstFrame = false
             forbiddenRetryCandidates = emptyList()
             forbiddenRetryIndex = 0
             exoPlayer.playWhenReady = false
@@ -415,14 +443,16 @@ class ExoPlayerController(
 
     private fun scheduleBufferingTimeout(sessionId: Long) {
         cancelBufferingTimeout()
+        val timeoutMs = if (hasRenderedFirstFrame) REBUFFER_TIMEOUT_MS else INITIAL_BUFFER_TIMEOUT_MS
+        val timeoutSec = timeoutMs / 1000L
         val runnable = Runnable {
             if (sessionId == activeSessionId && exoPlayer.playbackState == Player.STATE_BUFFERING) {
                 callbacks.onLoadingStateChanged(sessionId, false)
-                callbacks.onStreamError(sessionId, "缓冲超时 (8s)")
+                callbacks.onStreamError(sessionId, "缓冲超时 (${timeoutSec}s)")
             }
         }
         bufferingTimeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, BUFFERING_TIMEOUT_MS)
+        mainHandler.postDelayed(runnable, timeoutMs)
     }
 
     private fun cancelBufferingTimeout() {
@@ -475,8 +505,10 @@ class ExoPlayerController(
         }
 
         return OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+            .retryOnConnectionFailure(true)
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -490,7 +522,13 @@ class ExoPlayerController(
         private const val PREFS_NAME = "tiviauto_player_prefs"
         private const val KEY_DEVICE_UUID = "persistent_device_uuid"
         private const val KEY_PREFER_SOFTWARE_DECODER = "prefer_software_decoder"
-        private const val BUFFERING_TIMEOUT_MS = 8_000L
+        private const val INITIAL_BUFFER_TIMEOUT_MS = 10_000L
+        private const val REBUFFER_TIMEOUT_MS = 15_000L
+        private const val LIVE_MIN_BUFFER_MS = 15_000
+        private const val LIVE_MAX_BUFFER_MS = 45_000
+        private const val LIVE_PLAYBACK_BUFFER_MS = 1_500
+        private const val LIVE_REBUFFER_MS = 3_500
+        private const val MIN_LOADABLE_RETRY_COUNT = 3
         private const val DEFAULT_ACCEPT_HEADER = "*/*"
         private const val MAX_ERROR_MESSAGE_LENGTH = 36
 
