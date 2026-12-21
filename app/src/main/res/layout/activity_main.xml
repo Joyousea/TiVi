@@ -526,32 +526,72 @@
                         android:orientation="vertical"
                         android:padding="16dp">
 
-                        <TextView
+                        <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:ellipsize="end"
-                            android:maxLines="1"
-                            android:text="单机导入 M3U / TXT 直播源"
-                            android:textColor="@color/tivi_accent_cyan"
-                            android:textSize="16sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="智能导入 M3U / TXT / JSON 直播源"
+                                android:textColor="@color/tivi_accent_cyan"
+                                android:textSize="16sp"
+                                android:textStyle="bold" />
+
+                            <Button
+                                android:id="@+id/btnPasteClipboard"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:background="@drawable/bg_focus_button"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/etImportInput"
+                                android:nextFocusRight="@id/btnClearImport"
+                                android:paddingHorizontal="12dp"
+                                android:text="粘贴剪贴板"
+                                android:textAllCaps="false"
+                                android:textColor="@color/tivi_accent_cyan"
+                                android:textSize="12sp" />
+
+                            <Button
+                                android:id="@+id/btnClearImport"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:background="@drawable/bg_focus_button"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/etImportInput"
+                                android:nextFocusLeft="@id/btnPasteClipboard"
+                                android:paddingHorizontal="12dp"
+                                android:text="清空"
+                                android:textAllCaps="false"
+                                android:textColor="@color/tivi_text_secondary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
 
                         <EditText
                             android:id="@+id/etImportInput"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginTop="8dp"
                             android:background="@drawable/bg_osd_card"
                             android:focusable="true"
                             android:focusableInTouchMode="true"
                             android:gravity="top|start"
-                            android:hint="粘贴 http(s):// 订阅链接，或直接粘贴 #EXTM3U / TXT 直播源文本"
+                            android:hint="粘贴单条或多条 http(s):// 订阅链接（每行一条，支持 GitHub 自动转换），或粘贴 M3U / TXT / JSON 文本"
                             android:importantForAutofill="no"
                             android:inputType="textMultiLine|textNoSuggestions"
                             android:maxLength="150000"
                             android:maxLines="4"
                             android:minLines="3"
                             android:nextFocusDown="@id/etImportGroup"
+                            android:nextFocusUp="@id/btnPasteClipboard"
                             android:overScrollMode="ifContentScrolls"
                             android:padding="12dp"
                             android:scrollbars="vertical"
@@ -559,11 +599,22 @@
                             android:textColorHint="@color/tivi_text_secondary"
                             android:textSize="13sp" />
 
+                        <TextView
+                            android:id="@+id/tvImportPreview"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:ellipsize="end"
+                            android:maxLines="2"
+                            android:text="支持：M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入（自动 UTF-8 / GB18030 解码）"
+                            android:textColor="@color/tivi_text_secondary"
+                            android:textSize="12sp" />
+
                         <EditText
                             android:id="@+id/etImportGroup"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
+                            android:layout_marginTop="8dp"
                             android:background="@drawable/bg_osd_card"
                             android:focusable="true"
                             android:focusableInTouchMode="true"
@@ -573,7 +624,7 @@
                             android:inputType="text"
                             android:maxLines="1"
                             android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnConfirmImport"
+                            android:nextFocusDown="@id/cbSaveSubscription"
                             android:nextFocusUp="@id/etImportInput"
                             android:paddingHorizontal="12dp"
                             android:paddingVertical="10dp"
@@ -585,7 +636,50 @@
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <CheckBox
+                                android:id="@+id/cbSaveSubscription"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_focus_button"
+                                android:checked="true"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/btnConfirmImport"
+                                android:nextFocusRight="@id/cbReplaceCustom"
+                                android:nextFocusUp="@id/etImportGroup"
+                                android:paddingHorizontal="8dp"
+                                android:text="链接存为自动订阅"
+                                android:textColor="@color/tivi_text_primary"
+                                android:textSize="12sp" />
+
+                            <CheckBox
+                                android:id="@+id/cbReplaceCustom"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_focus_button"
+                                android:checked="false"
+                                android:focusable="true"
+                                android:minHeight="48dp"
+                                android:nextFocusDown="@id/btnConfirmImport"
+                                android:nextFocusLeft="@id/cbSaveSubscription"
+                                android:nextFocusUp="@id/etImportGroup"
+                                android:paddingHorizontal="8dp"
+                                android:text="覆盖已有自定义源"
+                                android:textColor="@color/tivi_text_primary"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
@@ -600,7 +694,7 @@
                                 android:maxLines="1"
                                 android:minHeight="48dp"
                                 android:nextFocusRight="@id/btnConfirmImport"
-                                android:nextFocusUp="@id/etImportGroup"
+                                android:nextFocusUp="@id/cbSaveSubscription"
                                 android:text="选本地文件"
                                 android:textAllCaps="false"
                                 android:textColor="@color/tivi_text_primary"
@@ -619,7 +713,7 @@
                                 android:minHeight="48dp"
                                 android:nextFocusLeft="@id/btnPickLocalFile"
                                 android:nextFocusRight="@id/btnCancelImport"
-                                android:nextFocusUp="@id/etImportGroup"
+                                android:nextFocusUp="@id/cbSaveSubscription"
                                 android:text="立即导入"
                                 android:textAllCaps="false"
                                 android:textColor="@color/tivi_accent_cyan"
@@ -638,7 +732,7 @@
                                 android:maxLines="1"
                                 android:minHeight="48dp"
                                 android:nextFocusLeft="@id/btnConfirmImport"
-                                android:nextFocusUp="@id/etImportGroup"
+                                android:nextFocusUp="@id/cbReplaceCustom"
                                 android:text="取消"
                                 android:textAllCaps="false"
                                 android:textColor="@color/tivi_text_secondary"

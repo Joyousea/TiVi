@@ -304,5 +304,57 @@ class RepositoryTest {
         assertTrue(com.example.player.ExoPlayerController.isMulticastScheme(cctv1Multicast.sources.first().url))
         assertFalse(com.example.player.ExoPlayerController.isMulticastScheme("https://example.com/live.m3u8"))
     }
-}
 
+    @Test
+    fun `enhanced import supports json, exthttp, kodiprop, fullwidth comma, multicast, blob url normalization, and gb18030`() {
+        assertEquals(
+            "https://raw.githubusercontent.com/YueChan/Live/main/IPTV.m3u",
+            Repository.normalizeRemotePlaylistUrl("https://github.com/YueChan/Live/blob/main/IPTV.m3u")
+        )
+        assertEquals(
+            "https://gitee.com/demo/iptv/raw/master/tv.m3u",
+            Repository.normalizeRemotePlaylistUrl("https://gitee.com/demo/iptv/blob/master/tv.m3u")
+        )
+
+        val gbBytes = "\u4e2d\u592e\u4e00\u5957,http://example.com/live.m3u8".toByteArray(java.nio.charset.Charset.forName("GB18030"))
+        assertEquals("中央一套,http://example.com/live.m3u8", Repository.decodePlaylistBytes(gbBytes))
+
+        val jsonList = """
+            [
+              {"name":"新闻台","group":"新闻","urls":["https://a.example.com/news.m3u8","https://b.example.com/news.flv"],"referer":"https://a.example.com/"}
+            ]
+        """.trimIndent()
+        val jsonPreview = Repository.previewMixedPlaylist(jsonList, "自定义")
+        assertEquals("JSON", jsonPreview.formatLabel)
+        assertEquals(1, jsonPreview.channelCount)
+        assertEquals(2, jsonPreview.sourceCount)
+        assertEquals(listOf("新闻"), jsonPreview.groups)
+
+        val mixed = """
+            #EXTM3U
+            #EXTINF:-1 group-title="测试组",测试台A
+            #EXTHTTP:{"User-Agent":"CustomUA/1.0","Referer":"https://ref.example.com/"}
+            https://s1.example.com/a.m3u8#rtp://239.3.1.1:8008
+            #EXTINF:-1 group-title="测试组",测试台B
+            #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=KodiUA&Referer=https://kodi.example.com/
+            https://s2.example.com/b.m3u8
+            // 注释行应跳过
+            地方组，#genre#
+            本地频道，https://s3.example.com/local.m3u8
+        """.trimIndent()
+        val parsed = Repository.parseMixedPlaylist(mixed, "默认")
+        assertEquals(3, parsed.size)
+        val chA = parsed.first { it.name == "测试台A" }
+        assertEquals(2, chA.sources.size)
+        assertEquals("CustomUA/1.0", chA.sources[0].userAgent)
+        assertEquals("https://ref.example.com/", chA.sources[0].referer)
+        assertEquals(EngineType.EXO, chA.sources[1].engine)
+
+        val chB = parsed.first { it.name == "测试台B" }
+        assertEquals("KodiUA", chB.sources[0].userAgent)
+        assertEquals("https://kodi.example.com/", chB.sources[0].referer)
+
+        val chLocal = parsed.first { it.name == "本地频道" }
+        assertEquals("地方组", chLocal.group)
+    }
+}

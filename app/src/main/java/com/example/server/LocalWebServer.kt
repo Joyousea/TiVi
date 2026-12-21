@@ -232,36 +232,31 @@ class LocalWebServer(
             return jsonResponse(Response.Status.BAD_REQUEST, mapOf("ok" to false, "error" to "未检测到可导入内容"))
         }
 
-        val isM3u = textToImport.contains("#EXTM3U", ignoreCase = true) ||
-            textToImport.contains("#EXTINF", ignoreCase = true)
+        val trimmedStart = textToImport.removePrefix("\uFEFF").trimStart()
+        val detectedFormat = when {
+            trimmedStart.startsWith("[") || trimmedStart.startsWith("{") -> "json"
+            textToImport.contains("#EXTM3U", ignoreCase = true) ||
+                textToImport.contains("#EXTINF", ignoreCase = true) -> "m3u"
+            textToImport.contains(",#genre#", ignoreCase = true) -> "txt"
+            else -> "tvauto"
+        }
 
-        val importedCount = runBlocking(Dispatchers.IO) {
-            if (isM3u) {
-                val parsed = Repository.parseM3u(textToImport, SourceType.CUSTOM)
-                for (ch in parsed) {
-                    val target = if (customGroup != null) ch.copy(group = customGroup) else ch
-                    repository.addOrUpdateCustomChannel(target)
-                }
-                parsed.size
-            } else {
-                val parsed = Repository.parseTvAutoFormat(
-                    rawContent = textToImport,
-                    group = customGroup ?: Repository.DEFAULT_WEB_GROUP,
-                    sourceType = SourceType.CUSTOM
-                )
-                for (ch in parsed) {
-                    repository.addOrUpdateCustomChannel(ch)
-                }
-                parsed.size
-            }
+        val (importedChannels, importedSources) = runBlocking(Dispatchers.IO) {
+            repository.importMixedPlaylist(
+                rawContent = textToImport,
+                defaultGroup = customGroup ?: Repository.DEFAULT_WEB_GROUP,
+                replaceExistingCustom = false
+            )
         }
 
         return jsonResponse(
             Response.Status.OK,
             mapOf(
-                "ok" to (importedCount > 0),
-                "importedCount" to importedCount,
-                "format" to if (isM3u) "m3u" else "tvauto"
+                "ok" to (importedChannels > 0),
+                "importedCount" to importedChannels,
+                "channels" to importedChannels,
+                "sources" to importedSources,
+                "format" to detectedFormat
             )
         )
     }

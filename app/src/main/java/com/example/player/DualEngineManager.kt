@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import java.net.InetAddress
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
 class DualEngineManager(
@@ -35,6 +39,12 @@ class DualEngineManager(
         fun onPlaybackError(channel: Channel, reason: String)
     }
 
+    private data class CachedSniffedStream(
+        val streamUrl: String,
+        val headers: Map<String, String>,
+        val expiresAtMs: Long
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val audioManager =
@@ -50,6 +60,15 @@ class DualEngineManager(
     private var currentSourceIndex: Int = 0
     private var currentEngineType: EngineType = EngineType.EXO
     private val attemptedIndices = LinkedHashSet<Int>()
+
+    // Native takeover & fast cache state
+    private var activeTakeoverWebSourceIndex: Int? = null
+    private var activeTakeoverWebUrl: String? = null
+    private var activeTakeoverSniffedUrl: String? = null
+    private var activeTakeoverHeaders: Map<String, String> = emptyMap()
+    private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
+    private val blacklistedSniffUrlsByPage = ConcurrentHashMap<String, MutableSet<String>>()
+    private val prewarmedHostsMs = ConcurrentHashMap<String, Long>()
 
     private var pausedByFocusLoss = false
     private var audioFocusRequest: AudioFocusRequest? = null
@@ -121,6 +140,10 @@ class DualEngineManager(
                 if (rawMode) listener.onOsdNotice("已进入原始网页模式")
             }
         }
+
+        override fun onStreamUrlSniffed(sessionId: Long, streamUrl: String, headers: Map<String, String>) {
+            runOnMainImmediate { handleStreamUrlSniffed(sessionId, streamUrl, headers) }
+        }
     }
 
     val exoController: ExoPlayerController = ExoPlayerController(context, playerView, exoCallbacks)
@@ -139,6 +162,7 @@ class DualEngineManager(
 
             silenceAndStopBothEngines()
             requestAudioFocus()
+            prewarmDnsForChannel(channel)
             startSourceInternal(safeIndex)
         }
     }
@@ -162,6 +186,7 @@ class DualEngineManager(
         runOnMainImmediate {
             currentChannel = null
             attemptedIndices.clear()
+            clearTakeoverState()
             pausedByFocusLoss = false
             silenceAndStopBothEngines()
             abandonAudioFocus()
@@ -182,9 +207,11 @@ class DualEngineManager(
 
     fun getCurrentEngineType(): EngineType = currentEngineType
 
-    private fun startSourceInternal(sourceIndex: Int) {
+    private fun startSourceInternal(sourceIndex: Int, skipSniffCache: Boolean = false) {
         val channel = currentChannel ?: return
         val source = channel.sources.getOrNull(sourceIndex) ?: return
+
+        clearTakeoverState()
 
         val sessionId = sessionCounter.incrementAndGet()
         currentSessionId = sessionId
@@ -192,8 +219,38 @@ class DualEngineManager(
         attemptedIndices.add(sourceIndex)
 
         val resolvedEngine = resolveEngine(source)
-        currentEngineType = resolvedEngine
+        val cached = if (resolvedEngine == EngineType.WEB && !skipSniffCache && !webController.isRawMode) {
+            getValidCachedSniff(source.url)
+        } else {
+            null
+        }
 
+        if (cached != null) {
+            activeTakeoverWebSourceIndex = sourceIndex
+            activeTakeoverWebUrl = source.url
+            activeTakeoverSniffedUrl = cached.streamUrl
+            activeTakeoverHeaders = cached.headers
+            currentEngineType = EngineType.EXO
+
+            silenceAndStopBothEngines()
+            listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
+            listener.onLoadingChanged(true)
+            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.play(
+                sessionId = sessionId,
+                source = StreamSource(
+                    url = cached.streamUrl,
+                    engine = EngineType.EXO,
+                    userAgent = cached.headers["User-Agent"].orEmpty(),
+                    referer = cached.headers["Referer"].orEmpty(),
+                    label = source.label
+                ),
+                extraHeaders = cached.headers
+            )
+            return
+        }
+
+        currentEngineType = resolvedEngine
         silenceAndStopBothEngines()
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
@@ -205,18 +262,76 @@ class DualEngineManager(
                 exoController.play(sessionId, source)
             }
             EngineType.WEB -> {
+                val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
                 webController.load(
                     sessionId = sessionId,
                     source = source,
-                    enableStreamSniffing = false
+                    enableStreamSniffing = !webController.isRawMode,
+                    ignoredUrls = ignored
                 )
             }
         }
     }
 
+    private fun handleStreamUrlSniffed(
+        sessionId: Long,
+        streamUrl: String,
+        headers: Map<String, String>
+    ) {
+        if (sessionId != currentSessionId) return
+        if (currentEngineType != EngineType.WEB || webController.isRawMode) return
+        val channel = currentChannel ?: return
+        val source = channel.sources.getOrNull(currentSourceIndex) ?: return
+
+        val cleanUrl = streamUrl.trim()
+        if (cleanUrl.isBlank()) return
+        val blacklist = blacklistedSniffUrlsByPage[source.url]
+        if (blacklist != null && blacklist.contains(cleanUrl)) return
+
+        val nextSession = sessionCounter.incrementAndGet()
+        currentSessionId = nextSession
+        activeTakeoverWebSourceIndex = currentSourceIndex
+        activeTakeoverWebUrl = source.url
+        activeTakeoverSniffedUrl = cleanUrl
+        activeTakeoverHeaders = LinkedHashMap(headers)
+        currentEngineType = EngineType.EXO
+
+        silenceAndStopBothEngines()
+        listener.onEngineChanged(channel, currentSourceIndex, EngineType.EXO)
+        listener.onLoadingChanged(true)
+        listener.onOsdNotice(OSD_NATIVE_TAKEOVER_NOTICE)
+
+        val ua = headers.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
+        val ref = headers.entries.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
+        exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+        exoController.play(
+            sessionId = nextSession,
+            source = StreamSource(
+                url = cleanUrl,
+                engine = EngineType.EXO,
+                userAgent = ua,
+                referer = ref,
+                label = source.label
+            ),
+            extraHeaders = headers
+        )
+    }
+
     private fun handleFirstFrameRendered(sessionId: Long) {
         if (sessionId != currentSessionId) return
         val channel = currentChannel ?: return
+
+        // Persist working sniffed stream in fast cache for instant zapping back to this channel
+        val takeoverWebUrl = activeTakeoverWebUrl
+        val takeoverSniffUrl = activeTakeoverSniffedUrl
+        if (!takeoverWebUrl.isNullOrBlank() && !takeoverSniffUrl.isNullOrBlank()) {
+            sniffedStreamCache[takeoverWebUrl] = CachedSniffedStream(
+                streamUrl = takeoverSniffUrl,
+                headers = activeTakeoverHeaders,
+                expiresAtMs = System.currentTimeMillis() + SNIFF_CACHE_TTL_MS
+            )
+        }
+
         val oldIndex = currentSourceIndex
         if (oldIndex > 0) {
             val workingSource = channel.sources.getOrNull(oldIndex)
@@ -228,6 +343,9 @@ class DualEngineManager(
                 currentSourceIndex = 0
                 attemptedIndices.clear()
                 attemptedIndices.add(0)
+                if (activeTakeoverWebSourceIndex == oldIndex) {
+                    activeTakeoverWebSourceIndex = 0
+                }
                 scope.launch {
                     runCatching { repository.promoteWorkingSource(updatedChannel.id, workingSource.url) }
                 }
@@ -242,6 +360,22 @@ class DualEngineManager(
         if (sessionId != currentSessionId) return
         val channel = currentChannel ?: return
 
+        // If native takeover failed, blacklist that sniffed URL and fall back cleanly to the original WEB page
+        val fallbackWebIndex = activeTakeoverWebSourceIndex
+        val failedWebUrl = activeTakeoverWebUrl
+        val failedSniffUrl = activeTakeoverSniffedUrl
+        if (fallbackWebIndex != null && !failedWebUrl.isNullOrBlank() && !failedSniffUrl.isNullOrBlank()) {
+            val set = blacklistedSniffUrlsByPage.getOrPut(failedWebUrl) {
+                Collections.newSetFromMap(ConcurrentHashMap())
+            }
+            set.add(failedSniffUrl)
+            sniffedStreamCache.remove(failedWebUrl)
+            clearTakeoverState()
+            startSourceInternal(fallbackWebIndex, skipSniffCache = true)
+            listener.onOsdNotice(OSD_SNIFF_FALLBACK_NOTICE)
+            return
+        }
+
         val nextIndex = findNextBackupSourceIndex(channel.sources.size)
         if (nextIndex != null) {
             startSourceInternal(nextIndex)
@@ -250,6 +384,44 @@ class DualEngineManager(
             silenceAndStopBothEngines()
             listener.onLoadingChanged(false)
             listener.onPlaybackError(channel, reason)
+        }
+    }
+
+    private fun getValidCachedSniff(webUrl: String): CachedSniffedStream? {
+        val entry = sniffedStreamCache[webUrl] ?: return null
+        if (System.currentTimeMillis() > entry.expiresAtMs) {
+            sniffedStreamCache.remove(webUrl)
+            return null
+        }
+        val blacklist = blacklistedSniffUrlsByPage[webUrl]
+        if (blacklist != null && blacklist.contains(entry.streamUrl)) {
+            sniffedStreamCache.remove(webUrl)
+            return null
+        }
+        return entry
+    }
+
+    private fun clearTakeoverState() {
+        activeTakeoverWebSourceIndex = null
+        activeTakeoverWebUrl = null
+        activeTakeoverSniffedUrl = null
+        activeTakeoverHeaders = emptyMap()
+    }
+
+    private fun prewarmDnsForChannel(channel: Channel) {
+        val hosts = channel.sources.mapNotNull { src ->
+            runCatching { Uri.parse(src.url).host?.lowercase()?.takeIf { it.isNotBlank() } }.getOrNull()
+        }.distinct()
+        if (hosts.isEmpty()) return
+        val now = System.currentTimeMillis()
+        scope.launch {
+            for (host in hosts) {
+                val last = prewarmedHostsMs[host] ?: 0L
+                if (now - last > DNS_PREWARM_TTL_MS) {
+                    prewarmedHostsMs[host] = now
+                    runCatching { InetAddress.getAllByName(host) }
+                }
+            }
         }
     }
 
@@ -353,5 +525,7 @@ class DualEngineManager(
     companion object {
         const val OSD_NATIVE_TAKEOVER_NOTICE = "已转原生高清硬解"
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
+        private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L
+        private const val DNS_PREWARM_TTL_MS = 5L * 60L * 1000L
     }
 }

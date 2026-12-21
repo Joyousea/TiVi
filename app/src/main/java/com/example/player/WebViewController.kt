@@ -3,12 +3,16 @@ package com.example.player
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.net.http.SslError
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -27,6 +31,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class WebViewController(
@@ -56,7 +63,12 @@ class WebViewController(
     @Volatile var isRawMode: Boolean = false
         private set
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
+    @Volatile private var sniffingEnabled: Boolean = true
+    @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
     @Volatile private var latestScripts: List<UserScript> = emptyList()
+
+    private val sniffEmittedForSession = AtomicBoolean(false)
+    private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
 
     private var scriptsObserverJob: Job? = null
     private var pageTimeoutRunnable: Runnable? = null
@@ -92,6 +104,9 @@ class WebViewController(
             cacheMode = WebSettings.LOAD_DEFAULT
             allowFileAccess = false
             allowContentAccess = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                offscreenPreRaster = true
+            }
             userAgentString = activeUserAgent
         }
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
@@ -112,10 +127,18 @@ class WebViewController(
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                if (!isRawMode && request != null && !request.isForMainFrame) {
+                if (request != null && !request.isForMainFrame) {
                     val uri = request.url
-                    if (uri != null && shouldBlockNonEssentialResource(uri)) {
-                        return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                    if (uri != null) {
+                        if (!isRawMode && shouldBlockNonEssentialResource(uri)) {
+                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        }
+                        if (sniffingEnabled && !isRawMode) {
+                            val reqUrl = uri.toString()
+                            if (isSniffableStreamUrl(reqUrl)) {
+                                trySniffStreamUrl(reqUrl, request.requestHeaders ?: emptyMap())
+                            }
+                        }
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -128,7 +151,29 @@ class WebViewController(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (url.orEmpty() != ABOUT_BLANK) callbacks.onLoadingStateChanged(activeSessionId, true)
+                val targetUrl = url.orEmpty()
+                if (targetUrl != ABOUT_BLANK) {
+                    callbacks.onLoadingStateChanged(activeSessionId, true)
+                    if (!isRawMode) {
+                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
+                    }
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                val targetUrl = url.orEmpty()
+                if (targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
+                val session = activeSessionId
+                val generation = loadGeneration.get()
+                runOnMainImmediate {
+                    if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
+                    currentUrl = targetUrl
+                    if (!isRawMode) {
+                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
+                        injectAppropriateScripts(session, targetUrl)
+                    }
+                }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
@@ -140,6 +185,9 @@ class WebViewController(
                 runOnMainImmediate {
                     if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
                     currentUrl = targetUrl
+                    if (!isRawMode) {
+                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
+                    }
                     injectAppropriateScripts(session, targetUrl)
                     if (isRawMode) notifyFirstFrameOnce(session)
                 }
@@ -158,12 +206,26 @@ class WebViewController(
                 }
             }
 
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                handler?.cancel()
+                if (!isRawMode && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                    cancelPageTimeout()
+                    callbacks.onStreamError(activeSessionId, "网页证书异常")
+                }
+            }
+
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true && request.url?.toString().orEmpty() != ABOUT_BLANK) {
                     cancelPageTimeout()
                     callbacks.onStreamError(activeSessionId, error?.description?.toString()?.ifBlank { null } ?: "网页加载失败")
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                cancelPageTimeout()
+                callbacks.onStreamError(activeSessionId, "网页渲染进程异常，正在切线")
+                return true
             }
         }
     }
@@ -186,6 +248,10 @@ class WebViewController(
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
+        sniffingEnabled = enableStreamSniffing && !isNonSniffablePage(source.url)
+        ignoredSniffUrls = ignoredUrls.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        sniffEmittedForSession.set(false)
+        reportedSniffUrls.clear()
         currentSource = source
         currentUrl = source.url
         runOnMainImmediate {
@@ -204,9 +270,55 @@ class WebViewController(
         }
     }
 
-    fun setSniffingEnabled(enabled: Boolean) = Unit
-    fun setIgnoredSniffUrls(urls: Set<String>) = Unit
-    fun trySniffStreamUrl(rawUrl: String, requestHeaders: Map<String, String> = emptyMap()): Boolean = false
+    fun setSniffingEnabled(enabled: Boolean) {
+        sniffingEnabled = enabled
+    }
+
+    fun setIgnoredSniffUrls(urls: Set<String>) {
+        ignoredSniffUrls = urls.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun trySniffStreamUrl(rawUrl: String, requestHeaders: Map<String, String> = emptyMap()): Boolean {
+        if (!sniffingEnabled || isRawMode) return false
+        val session = activeSessionId
+        if (session == 0L) return false
+        val generation = loadGeneration.get()
+        val pageUrl = currentUrl
+        if (pageUrl.isBlank() || pageUrl == ABOUT_BLANK || isNonSniffablePage(pageUrl)) return false
+
+        val normalizedUrl = normalizeCandidateUrl(rawUrl)
+        if (normalizedUrl.isBlank()) return false
+        if (ignoredSniffUrls.contains(normalizedUrl)) return false
+        if (!isSniffableStreamUrl(normalizedUrl)) return false
+        if (!reportedSniffUrls.add(normalizedUrl)) return false
+        if (!sniffEmittedForSession.compareAndSet(false, true)) return false
+
+        val headers = LinkedHashMap(
+            buildSniffedHeaders(
+                requestHeaders = requestHeaders,
+                pageUrl = pageUrl,
+                fallbackUserAgent = activeUserAgent,
+                fallbackReferer = currentSource?.referer.orEmpty()
+            )
+        )
+        val hasCookie = headers.keys.any { it.equals("Cookie", true) }
+        if (!hasCookie) {
+            val cookie = runCatching {
+                CookieManager.getInstance().getCookie(normalizedUrl)
+                    ?: CookieManager.getInstance().getCookie(pageUrl)
+            }.getOrNull()?.trim().orEmpty()
+            if (cookie.isNotBlank()) {
+                headers["Cookie"] = cookie
+            }
+        }
+
+        mainHandler.post {
+            if (session == activeSessionId && generation == loadGeneration.get() && sniffingEnabled && !isRawMode) {
+                callbacks.onStreamUrlSniffed(session, normalizedUrl, headers)
+            }
+        }
+        return true
+    }
 
     fun setUserAgentMode(mode: UserAgentMode, reloadIfActive: Boolean = true) {
         if (userAgentMode == mode) return
@@ -246,6 +358,8 @@ class WebViewController(
     fun hardStop() {
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
+        sniffEmittedForSession.set(false)
+        reportedSniffUrls.clear()
         currentUrl = ""
         currentSource = null
         cancelPageTimeout()
@@ -357,22 +471,35 @@ class WebViewController(
                 if (session == activeSessionId && generation == loadGeneration.get()) notifyFirstFrameOnce(session)
             }
         }
+
+        @JavascriptInterface
+        fun onStreamSniffed(rawUrl: String?) {
+            if (rawUrl.isNullOrBlank()) return
+            trySniffStreamUrl(rawUrl, emptyMap())
+        }
     }
 
     companion object {
         private const val ABOUT_BLANK = "about:blank"
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
-        const val PAGE_LOAD_TIMEOUT_MS = 15_000L
+        const val PAGE_LOAD_TIMEOUT_MS = 12_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
-        private val STREAM_EXT_PATH_REGEX = Regex("""\.(m3u8|flv)$""", RegexOption.IGNORE_CASE)
-        private val STREAM_EXT_QUERY_REGEX = Regex("""(?:^|&)(?:format|type|ext|output|stream_type)=(m3u8|flv)(?:&|$)""", RegexOption.IGNORE_CASE)
+        private val STREAM_EXT_PATH_REGEX = Regex("""\.(m3u8|flv|mpd)$""", RegexOption.IGNORE_CASE)
+        private val STREAM_EXT_QUERY_REGEX = Regex("""(?:^|&)(?:format|type|ext|output|stream_type)=(m3u8|flv|hls|mpd)(?:&|$)""", RegexOption.IGNORE_CASE)
         private val STATIC_NON_STREAM_EXTS = listOf(".ts", ".m4s", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".css", ".js", ".mjs", ".woff", ".woff2", ".ttf", ".ico", ".vtt", ".srt", ".json", ".xml", ".html", ".htm")
-        private val PROTECTED_WEB_EXTS = listOf(".m3u8", ".ts", ".mp4", ".flv", ".js", ".mjs", ".css", ".json")
-        private val AD_HOST_KEYWORDS = listOf("doubleclick", "googlesyndication", "googleadservices", "google-analytics", "adservice", "adserver", "adsystem", "adsrvr", "adnxs", "admob", "taboola", "outbrain", "moatads", "scorecardresearch", "criteo")
+        private val PROTECTED_WEB_EXTS = listOf(".m3u8", ".ts", ".mp4", ".flv", ".mpd", ".js", ".mjs", ".css", ".json")
+        private val NON_SNIFFABLE_HOSTS = listOf("youtube.com", "youtu.be", "googlevideo.com", "youtube-nocookie.com")
+        private val AD_HOST_KEYWORDS = listOf(
+            "doubleclick", "googlesyndication", "googleadservices", "google-analytics",
+            "pagead", "adservice", "adserver", "adsystem", "adsrvr", "adnxs", "admob",
+            "taboola", "outbrain", "moatads", "scorecardresearch", "criteo",
+            "amazon-adsystem", "pos.baidu.com", "cpro.baidu.com", "tanx.com",
+            "allyes.com", "mediav.com", "admaster.com.cn", "miaozhen.com", "cnzz.com", "51.la"
+        )
         private val AD_OR_SEGMENT_PATH_REGEX = Regex("""(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""", RegexOption.IGNORE_CASE)
 
         private fun shouldBlockNonEssentialResource(uri: Uri): Boolean {
@@ -385,8 +512,23 @@ class WebViewController(
             return AD_HOST_KEYWORDS.any { host.contains(it) }
         }
 
-        fun isSniffableStreamUrl(rawUrl: String): Boolean {
+        fun isNonSniffablePage(rawUrl: String): Boolean {
             val lower = rawUrl.trim().lowercase()
+            return NON_SNIFFABLE_HOSTS.any { lower.contains(it) }
+        }
+
+        fun normalizeCandidateUrl(rawUrl: String): String {
+            var s = rawUrl.trim()
+                .replace("\\u0026", "&", ignoreCase = true)
+                .replace("\\/", "/")
+                .replace("&amp;", "&", ignoreCase = true)
+            if (s.startsWith("//")) s = "https:$s"
+            return s.trim('"', '\'', ' ', '\t', '\r', '\n')
+        }
+
+        fun isSniffableStreamUrl(rawUrl: String): Boolean {
+            val normalized = normalizeCandidateUrl(rawUrl)
+            val lower = normalized.lowercase()
             if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
             val withoutFragment = lower.substringBefore('#')
             val withoutQuery = withoutFragment.substringBefore('?')
@@ -394,10 +536,14 @@ class WebViewController(
             val afterScheme = withoutQuery.substringAfter("://", "")
             val host = afterScheme.substringBefore('/').substringBefore(':')
             val path = if (afterScheme.contains('/')) "/" + afterScheme.substringAfter('/') else "/"
-            if (host.isBlank() || AD_HOST_KEYWORDS.any { host.contains(it) } || STATIC_NON_STREAM_EXTS.any { path.endsWith(it) }) return false
+            if (host.isBlank() ||
+                NON_SNIFFABLE_HOSTS.any { host.contains(it) } ||
+                AD_HOST_KEYWORDS.any { host.contains(it) } ||
+                STATIC_NON_STREAM_EXTS.any { path.endsWith(it) }
+            ) return false
             if (!STREAM_EXT_PATH_REGEX.containsMatchIn(path) && !STREAM_EXT_QUERY_REGEX.containsMatchIn(query)) return false
             if (AD_OR_SEGMENT_PATH_REGEX.containsMatchIn(path)) return false
-            return listOf("ad_type=", "adslot=", "adunit=", "preroll", "midroll", "guanggao").none { query.contains(it) }
+            return listOf("ad_type=", "adslot=", "adunit=", "preroll", "midroll", "guanggao", "widevine", "drm=").none { query.contains(it) }
         }
 
         fun buildSniffedHeaders(
@@ -410,6 +556,7 @@ class WebViewController(
             val ua = requestHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.trim().orEmpty()
             val ref = requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.trim().orEmpty()
             val origin = requestHeaders.entries.firstOrNull { it.key.equals("Origin", true) }?.value?.trim().orEmpty()
+            val cookie = requestHeaders.entries.firstOrNull { it.key.equals("Cookie", true) }?.value?.trim().orEmpty()
             result["User-Agent"] = ua.ifBlank { fallbackUserAgent.trim().ifBlank { DESKTOP_CHROME_UA } }
             val resolvedRef = ref.ifBlank {
                 fallbackReferer.trim().ifBlank {
@@ -418,17 +565,91 @@ class WebViewController(
             }
             if (resolvedRef.isNotBlank()) result["Referer"] = resolvedRef
             if (origin.isNotBlank()) result["Origin"] = origin
+            if (cookie.isNotBlank()) result["Cookie"] = cookie
             return result
         }
 
         private const val RESET_SCRIPT_LOCKS_JS =
             "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;" +
                 "if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
-                "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}"
+                "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}" +
+                "if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}"
 
         private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
 
-        // High-frequency initial polling (150ms for first 4s, then 800ms) with instant readyState >= 2 fullscreen & cross-origin iframe fallback
+        // Early JS capture hook injected at page start & commit-visible to sniff fetch/XHR/media URLs & JSON configs before onPageFinished
+        private val EARLY_CAPTURE_BOOTSTRAP_JS = """
+            (function(){
+                if(window.__TIVIAUTO_CAPTURE_HOOKED__)return;
+                window.__TIVIAUTO_CAPTURE_HOOKED__=true;
+                var STREAM_RE=/https?:\/\/[^\s"'<>\\]+\.(?:m3u8|flv|mpd)(?:\?[^\s"'<>\\]*)?/i;
+                var ESC_RE=/https?:\\\/\\\/[^\s"'<>]+\.(?:m3u8|flv|mpd)(?:\?[^\s"'<>]*)?/i;
+                function report(u){
+                    if(!u||typeof u!=='string')return;
+                    var clean=u.replace(/\\\//g,'/').replace(/\\u0026/gi,'&').trim();
+                    if(/^https?:\/\//i.test(clean)&&/\.(m3u8|flv|mpd)(\?|#|$)|[?&](format|type|ext|output|stream_type)=(m3u8|flv|hls|mpd)/i.test(clean)){
+                        try{if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamSniffed==='function')window.$JS_BRIDGE_NAME.onStreamSniffed(clean);}catch(e){}
+                    }
+                }
+                function scanText(txt){
+                    if(!txt||typeof txt!=='string'||txt.length>200000)return;
+                    var m=STREAM_RE.exec(txt);if(m&&m[0]){report(m[0]);return;}
+                    var em=ESC_RE.exec(txt);if(em&&em[0])report(em[0]);
+                }
+                try{
+                    if(window.fetch){
+                        var origFetch=window.fetch;
+                        window.fetch=function(input,init){
+                            try{var u=typeof input==='string'?input:(input&&input.url);report(u);}catch(e){}
+                            return origFetch.apply(this,arguments).then(function(resp){
+                                try{
+                                    var ct=(resp.headers&&resp.headers.get('content-type'))||'';
+                                    if(ct.indexOf('json')>=0||ct.indexOf('mpegurl')>=0||ct.indexOf('text')>=0){
+                                        resp.clone().text().then(scanText).catch(function(){});
+                                    }
+                                }catch(e){}
+                                return resp;
+                            });
+                        };
+                    }
+                }catch(e){}
+                try{
+                    if(window.XMLHttpRequest){
+                        var origOpen=XMLHttpRequest.prototype.open;
+                        var origSend=XMLHttpRequest.prototype.send;
+                        XMLHttpRequest.prototype.open=function(method,url){
+                            try{this.__tvauto_url=url;report(url);}catch(e){}
+                            return origOpen.apply(this,arguments);
+                        };
+                        XMLHttpRequest.prototype.send=function(){
+                            try{
+                                this.addEventListener('load',function(){
+                                    try{if(this.responseType===''||this.responseType==='text')scanText(this.responseText);}catch(e){}
+                                });
+                            }catch(e){}
+                            return origSend.apply(this,arguments);
+                        };
+                    }
+                }catch(e){}
+                try{
+                    var desc=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
+                    if(desc&&desc.set){
+                        Object.defineProperty(HTMLMediaElement.prototype,'src',{
+                            configurable:true,
+                            get:desc.get,
+                            set:function(val){try{report(String(val));}catch(e){}return desc.set.call(this,val);}
+                        });
+                    }
+                }catch(e){}
+                try{
+                    document.querySelectorAll('script:not([src])').forEach(function(sc){
+                        if(sc.textContent&&sc.textContent.indexOf('m3u8')>=0)scanText(sc.textContent);
+                    });
+                }catch(e){}
+            })();
+        """.trimIndent()
+
+        // High-frequency initial polling (120ms for first 3s, 400ms to 8s, then 800ms) + MutationObserver + stream reporting
         private val UNIVERSAL_VIDEO_RESIZE_JS = """
             (function(){
                 if(window.__TIVIAUTO_INJECTED__||window.__TIVIAUTO_RESIZE_ACTIVE__)return;
@@ -438,6 +659,16 @@ class WebViewController(
                 function stopTimer(){
                     stopped=true;
                     if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}
+                    if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}
+                }
+                function reportVideoSrc(v){
+                    try{
+                        var u=v.currentSrc||v.src||'';
+                        if(!u){var s=v.querySelector('source[src]');if(s)u=s.getAttribute('src')||'';}
+                        if(u&&/^https?:\/\//i.test(u)&&window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamSniffed==='function'){
+                            window.$JS_BRIDGE_NAME.onStreamSniffed(u);
+                        }
+                    }catch(e){}
                 }
                 function unmuteAndPlay(v){
                     try{
@@ -451,6 +682,7 @@ class WebViewController(
                     }catch(e){}
                 }
                 function notifyReady(v){
+                    if(v)reportVideoSrc(v);
                     if(!notified){
                         notified=true;
                         stopTimer();
@@ -508,6 +740,7 @@ class WebViewController(
                 }
                 function applyFullscreen(target){
                     var v=target.video;
+                    reportVideoSrc(v);
                     if(!v.getAttribute('data-tvauto-bound')){
                         v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');
                         v.addEventListener('loadeddata',function(){if(v.readyState>=2){forceFullscreenStyle(target);notifyReady(v);}});
@@ -532,14 +765,14 @@ class WebViewController(
                 function scheduleNext(){
                     if(stopped)return;
                     var elapsed=Date.now()-startTs;
-                    if(elapsed>=20000){stopTimer();return;}
-                    var delay=elapsed<4000?150:800;
+                    if(elapsed>=18000){stopTimer();return;}
+                    var delay=elapsed<3000?120:(elapsed<8000?400:800);
                     window.__TIVIAUTO_RESIZE_TIMER__=setTimeout(tick,delay);
                 }
                 function tick(){
                     if(stopped)return;
                     var best=findBestVideo(document,null),ready=best?applyFullscreen(best):false;
-                    if(!ready&&!best&&Date.now()-startTs>1800){
+                    if(!ready&&!best&&Date.now()-startTs>1500){
                         ready=stretchCrossOriginIframe(document);
                     }
                     if(!ready){
@@ -547,6 +780,24 @@ class WebViewController(
                         scheduleNext();
                     }
                 }
+                try{
+                    if(window.MutationObserver&&document.documentElement){
+                        var obs=new MutationObserver(function(muts){
+                            if(stopped)return;
+                            for(var i=0;i<muts.length;i++){
+                                var added=muts[i].addedNodes;
+                                for(var j=0;j<added.length;j++){
+                                    var n=added[j];
+                                    if(n&&n.nodeType===1&&(n.tagName==='VIDEO'||n.tagName==='IFRAME'||(n.querySelector&&n.querySelector('video,iframe')))){
+                                        tick();return;
+                                    }
+                                }
+                            }
+                        });
+                        obs.observe(document.documentElement,{childList:true,subtree:true});
+                        window.__TIVIAUTO_OBSERVER__=obs;
+                    }
+                }catch(e){}
                 tick();
             })();
         """.trimIndent()

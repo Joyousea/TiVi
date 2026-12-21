@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.PictureInPictureParams
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -10,6 +11,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -73,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     private var isImportInProgress = false
     private var currentRatioLabel = "画面比例"
     private var currentDecoderLabel = "解码切换"
+    private val previewUpdateRunnable = Runnable { refreshImportPreview() }
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handlePickedLocalFile(uri)
@@ -501,6 +505,33 @@ class MainActivity : AppCompatActivity() {
             if (!isImportInProgress) closeNativeImportDialog()
         }
         binding.nativeImportCard.setOnClickListener { /* Consume taps inside card so overlay does not dismiss */ }
+        binding.btnPasteClipboard.setOnClickListener {
+            if (isImportInProgress) return@setOnClickListener
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty().trim()
+            if (text.isBlank()) {
+                showToast("剪贴板为空")
+                return@setOnClickListener
+            }
+            if (text.length > MAX_PREVIEW_CHARS) {
+                val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
+                hideSoftKeyboard()
+                setImportBusy(true)
+                executeDirectTextImport(text, group, binding.cbReplaceCustom.isChecked)
+                return@setOnClickListener
+            }
+            binding.etImportInput.setText(text)
+            binding.etImportInput.setSelection(text.length)
+            refreshImportPreview()
+            binding.btnConfirmImport.requestFocus()
+            showToast("已粘贴剪贴板内容")
+        }
+        binding.btnClearImport.setOnClickListener {
+            if (isImportInProgress) return@setOnClickListener
+            binding.etImportInput.text?.clear()
+            refreshImportPreview()
+            binding.etImportInput.requestFocus()
+        }
         binding.btnCancelImport.setOnClickListener {
             if (!isImportInProgress) closeNativeImportDialog()
         }
@@ -515,6 +546,16 @@ class MainActivity : AppCompatActivity() {
         binding.btnConfirmImport.setOnClickListener {
             handleConfirmNativeImport()
         }
+        val previewWatcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                mainHandler.removeCallbacks(previewUpdateRunnable)
+                mainHandler.postDelayed(previewUpdateRunnable, 180L)
+            }
+        }
+        binding.etImportInput.addTextChangedListener(previewWatcher)
+        binding.etImportGroup.addTextChangedListener(previewWatcher)
         binding.etImportGroup.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 hideSoftKeyboard()
@@ -526,6 +567,44 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun refreshImportPreview() {
+        val raw = binding.etImportInput.text?.toString()?.trim().orEmpty()
+        if (raw.isBlank()) {
+            binding.tvImportPreview.text = "支持：M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入（自动 UTF-8 / GB18030 解码）"
+            return
+        }
+        val urls = extractAllHttpUrlsIfUrlList(raw)
+        if (urls != null) {
+            val hasGithubBlob = urls.any { it.contains("github.com/", true) && it.contains("/blob/", true) }
+            val extra = if (hasGithubBlob) "（已检测到 GitHub 链接，将自动转为 raw 直链）" else ""
+            binding.tvImportPreview.text = "已识别 ${urls.size} 条远程订阅链接$extra"
+            return
+        }
+        if (raw.length > 40_000) {
+            binding.tvImportPreview.text = "已读取大体积源文本（${raw.length} 字符），点击“立即导入”即可快速入库"
+            return
+        }
+        val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
+        val preview = Repository.previewMixedPlaylist(raw, group)
+        binding.tvImportPreview.text = if (preview.channelCount > 0) {
+            val gText = preview.groups.take(4).joinToString("、")
+            val gSuffix = if (preview.groups.size > 4) " 等" else ""
+            "已识别 ${preview.formatLabel}：约 ${preview.channelCount} 个频道 / ${preview.sourceCount} 条线路（$gText$gSuffix）"
+        } else {
+            "暂未识别到有效频道条目，请检查链接或格式"
+        }
+    }
+
+    private fun extractAllHttpUrlsIfUrlList(rawInput: String): List<String>? {
+        val lines = rawInput.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .toList()
+        if (lines.isEmpty()) return null
+        val allUrls = lines.all { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        return if (allUrls) lines.distinct() else null
+    }
+
     private fun openNativeImportDialog() {
         if (isCurrentlyInPip()) return
         hideOsdImmediate()
@@ -533,10 +612,9 @@ class MainActivity : AppCompatActivity() {
         binding.nativeImportOverlay.visibility = View.VISIBLE
         binding.nativeImportOverlay.bringToFront()
         if (!isImportInProgress) {
-            binding.btnConfirmImport.isEnabled = true
-            binding.btnConfirmImport.text = "立即导入"
-            binding.btnPickLocalFile.isEnabled = true
+            setImportBusy(false)
         }
+        refreshImportPreview()
         binding.etImportInput.post {
             binding.etImportInput.requestFocus()
         }
@@ -574,10 +652,11 @@ class MainActivity : AppCompatActivity() {
                 setImportBusy(false)
                 binding.etImportInput.setText(decoded)
                 binding.etImportInput.setSelection(decoded.length)
-                binding.etImportInput.requestFocus()
+                refreshImportPreview()
+                binding.btnConfirmImport.requestFocus()
                 showToast("已读取文件（${decoded.length} 字符），请确认后点击立即导入")
             } else {
-                executeDirectTextImport(decoded, group)
+                executeDirectTextImport(decoded, group, binding.cbReplaceCustom.isChecked)
             }
         }
     }
@@ -602,18 +681,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun decodeTextUtf8OrGb18030(bytes: ByteArray): String {
-        val text = try {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString()
-        } catch (_: CharacterCodingException) {
-            String(bytes, Charset.forName("GB18030"))
-        }
-        return text.removePrefix("\uFEFF")
-    }
+    private fun decodeTextUtf8OrGb18030(bytes: ByteArray): String = Repository.decodePlaylistBytes(bytes)
 
     private fun handleConfirmNativeImport() {
         if (isImportInProgress) return
@@ -623,19 +691,22 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
-        val isSingleUrl = !rawInput.contains('\n') && !rawInput.contains('\r') &&
-            (rawInput.startsWith("http://", ignoreCase = true) || rawInput.startsWith("https://", ignoreCase = true))
+        val saveAsSub = binding.cbSaveSubscription.isChecked
+        val replaceCustom = binding.cbReplaceCustom.isChecked
+        val urlList = extractAllHttpUrlsIfUrlList(rawInput)
 
         hideSoftKeyboard()
         setImportBusy(true)
-        if (isSingleUrl) {
+        if (urlList != null && urlList.size == 1) {
+            val singleUrl = urlList.first()
             lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) {
                     runCatching {
-                        repository.importFromUrl(
-                            playlistUrl = rawInput,
+                        repository.importFromUrlWithOptions(
+                            playlistUrl = singleUrl,
                             defaultGroup = group,
-                            saveAsSubscription = true
+                            saveAsSubscription = saveAsSub,
+                            replaceExistingCustom = replaceCustom
                         )
                     }
                 }
@@ -654,18 +725,41 @@ class MainActivity : AppCompatActivity() {
                     }
                 )
             }
+        } else if (urlList != null && urlList.size > 1) {
+            lifecycleScope.launch {
+                val batchRes = withContext(Dispatchers.IO) {
+                    repository.importMultipleUrls(
+                        urls = urlList,
+                        defaultGroup = group,
+                        saveAsSubscription = saveAsSub,
+                        replaceExistingCustom = replaceCustom
+                    )
+                }
+                if (isFinishing || isDestroyed) return@launch
+                setImportBusy(false)
+                if (batchRes.succeededCount > 0) {
+                    finishNativeImportSuccess(
+                        batchRes.channels,
+                        batchRes.sources,
+                        "批量导入完成：成功 ${batchRes.succeededCount}/${batchRes.totalUrls} 个链接（共 ${batchRes.channels} 频道）"
+                    )
+                } else {
+                    showToast("批量导入失败：${batchRes.lastError ?: "请检查网络或链接"}")
+                }
+            }
         } else {
-            executeDirectTextImport(rawInput, group)
+            executeDirectTextImport(rawInput, group, replaceCustom)
         }
     }
 
-    private fun executeDirectTextImport(rawContent: String, group: String) {
+    private fun executeDirectTextImport(rawContent: String, group: String, replaceExistingCustom: Boolean = false) {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
                     repository.importMixedPlaylist(
                         rawContent = rawContent,
-                        defaultGroup = group
+                        defaultGroup = group,
+                        replaceExistingCustom = replaceExistingCustom
                     )
                 }
             }
@@ -686,14 +780,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private suspend fun finishNativeImportSuccess(channels: Int, sources: Int) {
+    private suspend fun finishNativeImportSuccess(channels: Int, sources: Int, customToast: String? = null) {
         binding.etImportInput.text?.clear()
         binding.etImportGroup.text?.clear()
+        binding.cbReplaceCustom.isChecked = false
+        refreshImportPreview()
         closeNativeImportDialog()
         val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
         allChannels = updated
         groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
-        showToast("导入成功：共 $channels 个频道，$sources 条线路")
+        showToast(customToast ?: "导入成功：共 $channels 个频道，$sources 条线路")
         openDrawerAtCurrentChannel()
     }
 
@@ -703,6 +799,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnConfirmImport.text = if (busy) "导入中..." else "立即导入"
         binding.btnPickLocalFile.isEnabled = !busy
         binding.btnCancelImport.isEnabled = !busy
+        binding.btnPasteClipboard.isEnabled = !busy
+        binding.btnClearImport.isEnabled = !busy
+        binding.cbSaveSubscription.isEnabled = !busy
+        binding.cbReplaceCustom.isEnabled = !busy
     }
 
     private fun hideSoftKeyboard() {

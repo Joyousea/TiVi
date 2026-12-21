@@ -71,6 +71,9 @@ class ExoPlayerController(
     @Volatile
     private var activeOrigin: String = ""
 
+    @Volatile
+    private var activeExtraHeaders: Map<String, String> = emptyMap()
+
     private var activeResolvedUrl: String = ""
     private var activeMimeType: String? = null
     private var hasRetriedWithoutMimeType: Boolean = false
@@ -226,18 +229,27 @@ class ExoPlayerController(
         }
     }
 
-    fun play(sessionId: Long, source: StreamSource) {
+    fun play(sessionId: Long, source: StreamSource, extraHeaders: Map<String, String> = emptyMap()) {
         mainHandler.post {
             activeSessionId = sessionId
             cancelBufferingTimeout()
 
-            activeUserAgent = source.userAgent.trim().ifBlank { DEFAULT_BROWSER_UA }
-            activeReferer = source.referer.trim()
-            activeOrigin = if (activeReferer.isNotBlank()) {
-                deriveOriginFromUrl(activeReferer).orEmpty()
-            } else {
-                ""
+            val headerUa = extraHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.trim().orEmpty()
+            val headerRef = extraHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.trim().orEmpty()
+            val headerOrigin = extraHeaders.entries.firstOrNull { it.key.equals("Origin", true) }?.value?.trim().orEmpty()
+
+            activeUserAgent = source.userAgent.trim().ifBlank { headerUa.ifBlank { DEFAULT_BROWSER_UA } }
+            activeReferer = source.referer.trim().ifBlank { headerRef }
+            activeOrigin = headerOrigin.ifBlank {
+                if (activeReferer.isNotBlank()) deriveOriginFromUrl(activeReferer).orEmpty() else ""
             }
+            activeExtraHeaders = extraHeaders.filterKeys { key ->
+                !key.equals("User-Agent", true) &&
+                    !key.equals("Referer", true) &&
+                    !key.equals("Origin", true) &&
+                    !key.equals("Host", true) &&
+                    !key.equals("Content-Length", true)
+            }.filterValues { it.isNotBlank() }
 
             val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
             if (isMulticastScheme(resolvedUrl)) {
@@ -271,7 +283,7 @@ class ExoPlayerController(
     }
 
     private fun prepareAndPlay(sessionId: Long, resolvedUrl: String, mimeType: String?) {
-        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer, activeOrigin)
+        val dataSourceFactory = buildDataSourceFactory(activeUserAgent, activeReferer, activeOrigin, activeExtraHeaders)
         val mediaItemBuilder = MediaItem.Builder().setUri(resolvedUrl)
         if (!mimeType.isNullOrBlank()) {
             mediaItemBuilder.setMimeType(mimeType)
@@ -292,10 +304,12 @@ class ExoPlayerController(
     private fun buildDataSourceFactory(
         userAgent: String,
         referer: String,
-        origin: String
+        origin: String,
+        extraHeaders: Map<String, String> = emptyMap()
     ): OkHttpDataSource.Factory {
         val headers = HashMap<String, String>()
         headers["Accept"] = DEFAULT_ACCEPT_HEADER
+        extraHeaders.forEach { (k, v) -> if (v.isNotBlank()) headers[k] = v }
         if (referer.isNotBlank()) {
             headers["Referer"] = referer
         }
@@ -338,6 +352,7 @@ class ExoPlayerController(
             activeResolvedUrl = ""
             activeMimeType = null
             activeOrigin = ""
+            activeExtraHeaders = emptyMap()
             hasRetriedWithoutMimeType = false
             forbiddenRetryCandidates = emptyList()
             forbiddenRetryIndex = 0
