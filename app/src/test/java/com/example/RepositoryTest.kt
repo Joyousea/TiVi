@@ -282,4 +282,27 @@ class RepositoryTest {
             repo.resetToDefaults()
         }
     }
+
+    @Test
+    fun `cold start bundles YueChan IPTV m3u channels with original groups and no name collisions`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        val channels = repo.getChannelsSnapshot()
+        assertEquals(channels.map { it.name }.distinct().size, channels.size)
+        assertEquals(21, channels.count { it.group == Repository.GROUP_CCTV })
+        assertEquals(38, channels.count { it.group == Repository.GROUP_SATELLITE })
+        assertEquals(37, channels.count { it.group == Repository.GROUP_DIGITAL })
+
+        val cctv1Multicast = channels.firstOrNull { it.group == Repository.GROUP_CCTV && it.name == "CCTV-1 综合（组播）" }
+        assertNotNull(cctv1Multicast)
+        assertEquals("rtp://239.3.1.129:8008", cctv1Multicast!!.sources.first().url)
+        assertEquals("1", cctv1Multicast.tvgId)
+        assertEquals(EngineType.EXO, cctv1Multicast.sources.first().engine)
+        assertEquals(SourceType.CUSTOM, cctv1Multicast.sourceType)
+        assertTrue(com.example.player.ExoPlayerController.isMulticastScheme(cctv1Multicast.sources.first().url))
+        assertFalse(com.example.player.ExoPlayerController.isMulticastScheme("https://example.com/live.m3u8"))
+    }
 }
+

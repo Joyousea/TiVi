@@ -240,6 +240,14 @@ class ExoPlayerController(
             }
 
             val resolvedUrl = resolveDynamicMacros(source.url, persistentDeviceId, activeUserAgent)
+            if (isMulticastScheme(resolvedUrl)) {
+                activeResolvedUrl = ""
+                activeMimeType = null
+                playerView.visibility = View.VISIBLE
+                callbacks.onLoadingStateChanged(sessionId, false)
+                callbacks.onStreamError(sessionId, "组播源需运营商内网或 udpxy 代理")
+                return@post
+            }
             val preferredMimeType = resolvePreferredMimeType(resolvedUrl)
 
             activeResolvedUrl = resolvedUrl
@@ -502,6 +510,11 @@ class ExoPlayerController(
             val generated = UUID.randomUUID().toString()
             prefs.edit().putString(KEY_DEVICE_UUID, generated).apply()
             return generated
+        }
+
+        fun isMulticastScheme(rawUrl: String): Boolean {
+            val lower = rawUrl.trim().lowercase()
+            return lower.startsWith("rtp://") || lower.startsWith("udp://") || lower.startsWith("igmp://")
         }
 
         fun resolvePreferredMimeType(rawUrl: String): String? {

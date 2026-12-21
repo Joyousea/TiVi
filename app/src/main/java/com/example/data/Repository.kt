@@ -468,6 +468,7 @@ class Repository private constructor(private val appContext: Context) {
     private fun loadOrSeedInternalLocked() {
         val defaultScripts = loadDefaultScriptsFromAssets()
         val defaultWeb = loadDefaultWebChannelsFromAssets()
+        val defaultIptv = loadDefaultIptvChannelsFromAssets(defaultWeb)
 
         var scriptsDirty = false
         val loadedScripts = readJsonList<UserScript>(scriptsFile, SCRIPT_LIST_TYPE) { raw ->
@@ -509,7 +510,8 @@ class Repository private constructor(private val appContext: Context) {
             val filtered = if (hadDeprecatedSubs) nonEmpty.filter { it.sourceType != SourceType.SUBSCRIPTION || it.group.trim() in BUILTIN_SUBSCRIPTION_GROUP_WHITELIST }.also { if (it.size != nonEmpty.size) channelsDirty = true } else nonEmpty
             channelsCache.addAll(filtered)
             if (mergeMissingOfficialWebChannelsLocked(defaultWeb)) channelsDirty = true
-        } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb)); channelsDirty = true }
+            if (mergeMissingBuiltinIptvChannelsLocked(defaultIptv)) channelsDirty = true
+        } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultIptv)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
         if (channelsDirty) persistChannelsLocked()
@@ -546,6 +548,43 @@ class Repository private constructor(private val appContext: Context) {
         return changed
     }
 
+    private fun mergeMissingBuiltinIptvChannelsLocked(defaults: List<Channel>): Boolean {
+        if (defaults.isEmpty()) return false
+        var changed = false
+        val idIndex = HashMap<String, Int>()
+        val exoNameIndex = HashMap<String, Int>()
+        channelsCache.forEachIndexed { i, ch ->
+            idIndex[ch.id] = i
+            if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.EXO }) {
+                exoNameIndex[normalizeChannelMatchKey(ch.name)] = i
+            }
+        }
+        for (incoming in defaults) {
+            val key = normalizeChannelMatchKey(incoming.name)
+            val idx = idIndex[incoming.id] ?: exoNameIndex[key]
+            if (idx == null) {
+                channelsCache.add(incoming.deepCopy())
+                val newIdx = channelsCache.lastIndex
+                idIndex[incoming.id] = newIdx
+                exoNameIndex[key] = newIdx
+                changed = true
+            } else {
+                val existing = channelsCache[idx]
+                if (existing.sources.all { it.engine == EngineType.EXO }) {
+                    val merged = existing.sources.map { it.copy() }.toMutableList()
+                    val added = appendUniqueSources(merged, incoming.sources)
+                    val newLogo = existing.logo.ifBlank { incoming.logo }
+                    val newTvgId = existing.tvgId.ifBlank { incoming.tvgId }
+                    if (added || newLogo != existing.logo || newTvgId != existing.tvgId) {
+                        channelsCache[idx] = existing.copy(sources = merged, logo = newLogo, tvgId = newTvgId)
+                        changed = true
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
     private fun loadDefaultScriptsFromAssets(): List<UserScript> = runCatching {
         val text = appContext.assets.open(DEFAULT_SCRIPTS_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
         if (text.isBlank()) return@runCatching emptyList()
@@ -560,9 +599,24 @@ class Repository private constructor(private val appContext: Context) {
         parseTvAutoFormat(appContext.assets.open(DEFAULT_TVAUTO_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, OFFICIAL_WEB_GROUP, SourceType.CUSTOM)
     }.getOrDefault(emptyList())
 
-    private fun buildDefaultChannelsFromAssets(defaultWeb: List<Channel>): List<Channel> {
+    private fun loadDefaultIptvChannelsFromAssets(defaultWeb: List<Channel>): List<Channel> = runCatching {
+        val raw = appContext.assets.open(DEFAULT_IPTV_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val reservedKeys = defaultWeb.mapTo(HashSet()) { normalizeChannelMatchKey(it.name) }
+        parseM3u(raw, SourceType.CUSTOM).map { ch ->
+            val rawKey = normalizeChannelMatchKey(ch.name)
+            val displayName = if (rawKey in reservedKeys && !ch.name.endsWith("（组播）")) "${ch.name}（组播）" else ch.name
+            ch.copy(
+                id = deterministicChannelId(SourceType.CUSTOM, "iptv_$rawKey"),
+                name = displayName,
+                sources = deduplicateSourcesByUrl(ch.sources),
+                sourceType = SourceType.CUSTOM
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    private fun buildDefaultChannelsFromAssets(defaultWeb: List<Channel>, defaultIptv: List<Channel>): List<Channel> {
         val m3u = runCatching { parseM3u(appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, SourceType.SUBSCRIPTION) }.getOrDefault(emptyList())
-        return sortChannelsByGroupPriority(deduplicateWithinEngine(m3u) + deduplicateWithinEngine(defaultWeb))
+        return sortChannelsByGroupPriority(deduplicateWithinEngine(m3u) + deduplicateWithinEngine(defaultWeb) + deduplicateWithinEngine(defaultIptv))
     }
 
     private fun deduplicateWithinEngine(channels: List<Channel>): List<Channel> {
@@ -602,6 +656,7 @@ class Repository private constructor(private val appContext: Context) {
 
     companion object {
         const val DEFAULT_M3U_ASSET = "default.m3u"
+        const val DEFAULT_IPTV_ASSET = "iptv_yuechan.m3u"
         const val DEFAULT_TVAUTO_ASSET = "tvauto_default.txt"
         const val DEFAULT_SCRIPTS_ASSET = "default_scripts.json"
         private const val RAW_GITHUB_PREFIX = "raw."
@@ -617,8 +672,10 @@ class Repository private constructor(private val appContext: Context) {
 
         const val GROUP_HK_TW = "港台频道"; const val GROUP_TAIWAN = "台湾频道"; const val OFFICIAL_WEB_GROUP = "官方网页"
         const val GROUP_CUSTOM = "自定义源"; const val GROUP_LOCAL = "地方频道"; const val GROUP_INTERNATIONAL = "国际频道"
+        const val GROUP_CCTV = "央视"; const val GROUP_SATELLITE = "卫视"; const val GROUP_DIGITAL = "数字"
         const val DEFAULT_STREAM_GROUP = "默认频道"; const val DEFAULT_WEB_GROUP = "网页直播"; const val DEFAULT_AUTO_REFRESH_MINUTES = 360
-        private val BUILTIN_SUBSCRIPTION_GROUP_WHITELIST = setOf(GROUP_HK_TW, GROUP_TAIWAN, OFFICIAL_WEB_GROUP, GROUP_LOCAL, GROUP_INTERNATIONAL)
+        private val BUILTIN_IPTV_GROUPS = setOf(GROUP_CCTV, GROUP_SATELLITE, GROUP_DIGITAL)
+        private val BUILTIN_SUBSCRIPTION_GROUP_WHITELIST = setOf(GROUP_HK_TW, GROUP_TAIWAN, OFFICIAL_WEB_GROUP, GROUP_LOCAL, GROUP_INTERNATIONAL, GROUP_CCTV, GROUP_SATELLITE, GROUP_DIGITAL)
 
         private const val SUB_CONNECT_TIMEOUT_SEC = 3L; private const val SUB_READ_TIMEOUT_SEC = 6L
         private const val PROBE_TIMEOUT_SEC = 2L; private const val PROBE_CONCURRENCY = 8; private const val PROBE_SAMPLE_BYTES = 512
@@ -678,10 +735,13 @@ class Repository private constructor(private val appContext: Context) {
                 g == GROUP_HK_TW -> 0
                 g == GROUP_TAIWAN -> 1
                 g == OFFICIAL_WEB_GROUP -> 2
-                g == GROUP_CUSTOM || (ch.sourceType == SourceType.CUSTOM && g != GROUP_LOCAL && g != GROUP_INTERNATIONAL) -> 3
+                g == GROUP_CUSTOM || (ch.sourceType == SourceType.CUSTOM && g != GROUP_LOCAL && g != GROUP_INTERNATIONAL && g !in BUILTIN_IPTV_GROUPS) -> 3
                 g == GROUP_LOCAL -> 4
                 g == GROUP_INTERNATIONAL -> 5
-                else -> 6
+                g == GROUP_CCTV -> 6
+                g == GROUP_SATELLITE -> 7
+                g == GROUP_DIGITAL -> 8
+                else -> 9
             }
         }
 
