@@ -193,6 +193,12 @@ class ExoPlayerController(
         return label
     }
 
+    fun getCurrentObjectFitCss(): String = when (RESIZE_MODES[resizeModeIndex].first) {
+        AspectRatioFrameLayout.RESIZE_MODE_FILL -> "fill"
+        AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "cover"
+        else -> "contain"
+    }
+
     fun toggleDecoderMode(): String {
         useSoftwareDecoder = !useSoftwareDecoder
         val preferSw = useSoftwareDecoder
@@ -346,7 +352,7 @@ class ExoPlayerController(
     }
 
     fun hardStop() {
-        mainHandler.post {
+        runOnMainImmediate {
             cancelBufferingTimeout()
             activeSessionId = 0L
             activeResolvedUrl = ""
@@ -361,6 +367,10 @@ class ExoPlayerController(
             exoPlayer.clearMediaItems()
             playerView.visibility = View.GONE
         }
+    }
+
+    private fun runOnMainImmediate(action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
     }
 
     fun release() {

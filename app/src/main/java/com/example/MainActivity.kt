@@ -231,7 +231,14 @@ class MainActivity : AppCompatActivity() {
         } else {
             enableImmersiveMode()
             updateRawModeUi()
+            dualEngine.refreshWebLayout()
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        enableImmersiveMode()
+        dualEngine.refreshWebLayout()
     }
 
     override fun onDestroy() {
@@ -1029,7 +1036,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun cycleResizeModeAndNotify() {
-        val modeLabel = dualEngine.exoController.cycleResizeMode()
+        val modeLabel = dualEngine.cycleResizeMode()
         currentRatioLabel = modeLabel
         updateManagePlaybackUi()
         showToast(modeLabel)
@@ -1115,8 +1122,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fadeOutLoadingCurtain() {
+        if (dualEngine.getCurrentEngineType() == EngineType.WEB) {
+            binding.webView.alpha = 1f
+        }
+        binding.overlayLoadingCurtain.animate().cancel()
         if (binding.overlayLoadingCurtain.visibility == View.VISIBLE) {
-            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(220L).withEndAction {
+            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(200L).withEndAction {
                 binding.overlayLoadingCurtain.visibility = View.GONE
             }.start()
         }

@@ -207,6 +207,16 @@ class DualEngineManager(
 
     fun getCurrentEngineType(): EngineType = currentEngineType
 
+    fun cycleResizeMode(): String {
+        val label = exoController.cycleResizeMode()
+        webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
+        return label
+    }
+
+    fun refreshWebLayout() {
+        webController.refreshVideoLayout()
+    }
+
     private fun startSourceInternal(sourceIndex: Int, skipSniffCache: Boolean = false) {
         val channel = currentChannel ?: return
         val source = channel.sources.getOrNull(sourceIndex) ?: return

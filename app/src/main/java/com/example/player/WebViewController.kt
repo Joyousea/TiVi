@@ -65,6 +65,7 @@ class WebViewController(
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
     @Volatile private var sniffingEnabled: Boolean = true
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
+    @Volatile private var activeVideoObjectFit: String = "contain"
     @Volatile private var latestScripts: List<UserScript> = emptyList()
 
     private val sniffEmittedForSession = AtomicBoolean(false)
@@ -80,7 +81,8 @@ class WebViewController(
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun configureWebView() {
-        runCatching { webView.setLayerType(View.LAYER_TYPE_HARDWARE, null) }
+        // Use LAYER_TYPE_NONE so Chromium renders straight to the window compositor without a redundant offscreen GPU FBO (prevents green blocks / mosaic / tearing).
+        runCatching { webView.setLayerType(View.LAYER_TYPE_NONE, null) }
         webView.setBackgroundColor(0xFF000000.toInt())
         webView.isHorizontalScrollBarEnabled = false
         webView.isVerticalScrollBarEnabled = false
@@ -105,7 +107,8 @@ class WebViewController(
             allowFileAccess = false
             allowContentAccess = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                offscreenPreRaster = true
+                // Disable offscreenPreRaster to avoid Chromium tile-cache tearing/stale mosaic during live video decoding.
+                offscreenPreRaster = false
             }
             userAgentString = activeUserAgent
         }
@@ -154,9 +157,6 @@ class WebViewController(
                 val targetUrl = url.orEmpty()
                 if (targetUrl != ABOUT_BLANK) {
                     callbacks.onLoadingStateChanged(activeSessionId, true)
-                    if (!isRawMode) {
-                        runCatching { webView.evaluateJavascript(EARLY_CAPTURE_BOOTSTRAP_JS, null) }
-                    }
                 }
             }
 
@@ -259,6 +259,7 @@ class WebViewController(
             cancelPageTimeout()
             webView.onResume()
             webView.resumeTimers()
+            webView.alpha = if (isRawMode) 1f else 0f
             webView.visibility = View.VISIBLE
             updateWebViewFocusability()
             activeUserAgent = resolveUserAgent(source.userAgent)
@@ -355,6 +356,39 @@ class WebViewController(
         }
     }
 
+    fun setVideoObjectFit(cssObjectFit: String) {
+        val safeFit = when (cssObjectFit.lowercase()) {
+            "fill", "cover", "contain" -> cssObjectFit.lowercase()
+            else -> "contain"
+        }
+        activeVideoObjectFit = safeFit
+        runOnMainImmediate {
+            if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode) {
+                runCatching {
+                    webView.evaluateJavascript(
+                        "(function(){window.__TVAUTO_OBJECT_FIT__='$safeFit';document.querySelectorAll('video').forEach(function(v){if(v.style)v.style.setProperty('object-fit','$safeFit','important');});})();",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshVideoLayout() {
+        runOnMainImmediate {
+            webView.requestLayout()
+            if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode) {
+                val fit = activeVideoObjectFit
+                runCatching {
+                    webView.evaluateJavascript(
+                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('width','100vw','important');v.style.setProperty('height','100vh','important');v.style.setProperty('object-fit','$fit','important');}});})();",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
     fun hardStop() {
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
@@ -365,12 +399,13 @@ class WebViewController(
         cancelPageTimeout()
         runOnMainImmediate {
             cancelPageTimeout()
+            webView.alpha = 0f
+            webView.visibility = View.GONE
             runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
             runCatching { webView.stopLoading() }
             runCatching { webView.loadUrl(ABOUT_BLANK) }
             runCatching { webView.onPause() }
             runCatching { webView.pauseTimers() }
-            webView.visibility = View.GONE
         }
     }
 
@@ -397,6 +432,8 @@ class WebViewController(
             callbacks.onScriptEvaluated(sessionId, scriptName = null, rawMode = true)
             return
         }
+        val fit = activeVideoObjectFit
+        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';", null) }
         val matched = findMatchingUserScripts(url, latestScripts)
         if (matched.isNotEmpty()) {
             for (s in matched) {
@@ -454,6 +491,7 @@ class WebViewController(
         if (sessionId != activeSessionId || firstFrameNotifiedForSession) return
         firstFrameNotifiedForSession = true
         cancelPageTimeout()
+        runOnMainImmediate { webView.alpha = 1f }
         callbacks.onLoadingStateChanged(sessionId, false)
         callbacks.onFirstFrameRendered(sessionId)
     }
@@ -686,9 +724,20 @@ class WebViewController(
                     if(!notified){
                         notified=true;
                         stopTimer();
-                        if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function')window.$JS_BRIDGE_NAME.onVideoDetected();
+                        var emit=function(){
+                            if(window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onVideoDetected==='function')window.$JS_BRIDGE_NAME.onVideoDetected();
+                        };
+                        if(v&&typeof v.requestVideoFrameCallback==='function'){
+                            try{v.requestVideoFrameCallback(function(){setTimeout(emit,60);});}catch(e){setTimeout(emit,120);}
+                            setTimeout(emit,650);
+                        }else{
+                            setTimeout(emit,120);
+                        }
                     }
                     if(v)unmuteAndPlay(v);
+                }
+                function hasDecodedVideoFrame(v){
+                    return v && v.readyState >= 2 && (v.videoWidth || 0) >= 64 && (v.videoHeight || 0) >= 64;
                 }
                 function findBestVideo(d,hostFrame){
                     var best=null;if(!d)return null;
@@ -706,35 +755,35 @@ class WebViewController(
                     for(var i=0;i<frames.length;i++){
                         var f=frames[i],src=(f.getAttribute('src')||'').toLowerCase();
                         if(src.indexOf('brochure')>=0||src.indexOf('banner')>=0)continue;
-                        if(f.style){
+                        if(f.getAttribute('data-tvauto-fs')!=='1'&&f.style){
                             f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;';
+                            clearOcclusion(f,d);
+                            f.setAttribute('data-tvauto-fs','1');
                         }
-                        clearOcclusion(f,d);
                         notifyReady(null);
                         return true;
                     }
                     return false;
                 }
                 function clearOcclusion(node,d){
-                    for(var el=node;el;el=el.parentElement){
+                    for(var el=node;el&&el!==d.body&&el!==d.documentElement;el=el.parentElement){
                         try{
-                            if(el.style){
-                                el.style.setProperty('overflow','visible','important');
-                                el.style.setProperty('transform','none','important');
-                                el.style.setProperty('filter','none','important');
-                                el.style.setProperty('perspective','none','important');
-                                el.style.setProperty('clip-path','none','important');
-                                if(el!==d.body&&el!==d.documentElement)el.style.setProperty('z-index','2147483647','important');
-                            }
+                            if(!el.style)continue;
+                            var cs=window.getComputedStyle?window.getComputedStyle(el):null;
+                            if(!cs||cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
+                            if(cs&&cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
+                            if(cs&&cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
+                            if(cs&&cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','2147483647','important');
                         }catch(e){}
                     }
                 }
                 function forceFullscreenStyle(target){
                     var v=target.video,d=target.doc,f=target.frame;
+                    var fit=window.__TVAUTO_OBJECT_FIT__||'contain';
                     if(v.getAttribute('data-tvauto-fs')!=='1'){
-                        if(f&&f.style)f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;';
+                        if(f&&f.style)f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;';
                         [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');}});
-                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;inset:0!important;width:100vw!important;height:100vh!important;object-fit:contain!important;z-index:2147483647!important;background:#000!important;';
+                        v.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;will-change:auto!important;';
                         clearOcclusion(v,d);v.setAttribute('data-tvauto-fs','1');
                     }
                 }
@@ -742,13 +791,14 @@ class WebViewController(
                     var v=target.video;
                     reportVideoSrc(v);
                     if(!v.getAttribute('data-tvauto-bound')){
-                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');
-                        v.addEventListener('loadeddata',function(){if(v.readyState>=2){forceFullscreenStyle(target);notifyReady(v);}});
-                        v.addEventListener('playing',function(){forceFullscreenStyle(target);notifyReady(v);});
-                        v.addEventListener('canplay',function(){if(v.readyState>=2){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.setAttribute('data-tvauto-bound','1');v.setAttribute('playsinline','true');v.setAttribute('webkit-playsinline','true');v.setAttribute('disableRemotePlayback','true');
+                        v.addEventListener('loadeddata',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.addEventListener('playing',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.addEventListener('canplay',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.addEventListener('resize',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                     }
                     forceFullscreenStyle(target);
-                    if(v.readyState>=2){notifyReady(v);return true;}
+                    if(hasDecodedVideoFrame(v)){notifyReady(v);return true;}
                     if(v.paused){try{v.muted=true;var p=v.play();if(p&&typeof p.catch==='function')p.catch(function(){});}catch(e){}}
                     return false;
                 }

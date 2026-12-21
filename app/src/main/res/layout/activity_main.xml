@@ -13,7 +13,7 @@
         android:layout_height="match_parent"
         android:visibility="gone"
         app:resize_mode="fit"
-        app:surface_type="surface_view"
+        app:surface_type="texture_view"
         app:use_controller="false" />
 
     <WebView
@@ -22,12 +22,12 @@
         android:layout_height="match_parent"
         android:visibility="gone" />
 
-    <!-- Anti-blackout Channel Switch Curtain -->
+    <!-- Anti-blackout Channel Switch Curtain (100% opaque to hide decoder init & resize jumps) -->
     <FrameLayout
         android:id="@+id/overlayLoadingCurtain"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#E6060A12"
+        android:background="#FF060A12"
         android:clickable="false"
         android:focusable="false"
         android:visibility="gone">
