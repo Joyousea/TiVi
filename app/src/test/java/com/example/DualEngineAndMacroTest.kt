@@ -338,4 +338,48 @@ class DualEngineAndMacroTest {
         manager.release()
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
+
+    @Test
+    fun `detectEmulator and isDecoderError classify virtual GPUs and codec failures accurately`() {
+        assertTrue(
+            ExoPlayerController.detectEmulator(
+                fingerprint = "google/sdk_gphone64_x86_64/emu64xa:15/AE3A/123:userdebug/dev-keys",
+                model = "sdk_gphone64_x86_64",
+                manufacturer = "Google",
+                hardware = "ranchu",
+                product = "sdk_gphone64_x86_64"
+            )
+        )
+        assertTrue(
+            ExoPlayerController.detectEmulator(
+                fingerprint = "generic/vbox86p/vbox86p:14/UP1A/1:userdebug/test-keys",
+                model = "Android SDK built for x86",
+                manufacturer = "unknown",
+                hardware = "goldfish",
+                product = "vbox86p"
+            )
+        )
+        assertFalse(
+            ExoPlayerController.detectEmulator(
+                fingerprint = "Xiaomi/nuwa/nuwa:14/UKQ1/1:user/release-keys",
+                model = "2210132C",
+                manufacturer = "Xiaomi",
+                hardware = "qcom",
+                product = "nuwa"
+            )
+        )
+
+        val decoderErr = androidx.media3.common.PlaybackException(
+            "Decoder init failed",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+        )
+        val networkErr = androidx.media3.common.PlaybackException(
+            "Timeout",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        )
+        assertTrue(ExoPlayerController.isDecoderError(decoderErr))
+        assertFalse(ExoPlayerController.isDecoderError(networkErr))
+    }
 }

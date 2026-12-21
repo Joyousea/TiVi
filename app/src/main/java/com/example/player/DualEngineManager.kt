@@ -160,7 +160,8 @@ class DualEngineManager(
             attemptedIndices.clear()
             pausedByFocusLoss = false
 
-            silenceAndStopBothEngines()
+            val pauseWeb = resolveEngine(channel.sources[safeIndex]) != EngineType.WEB
+            silenceAndStopBothEngines(pauseWebEngine = pauseWeb)
             requestAudioFocus()
             prewarmDnsForChannel(channel)
             startSourceInternal(safeIndex)
@@ -174,7 +175,8 @@ class DualEngineManager(
             attemptedIndices.clear()
             pausedByFocusLoss = false
 
-            silenceAndStopBothEngines()
+            val pauseWeb = resolveEngine(channel.sources[sourceIndex]) != EngineType.WEB
+            silenceAndStopBothEngines(pauseWebEngine = pauseWeb)
             requestAudioFocus()
             startSourceInternal(sourceIndex)
             listener.onOsdNotice("已切换至线路 ${sourceIndex + 1}")
@@ -216,6 +218,14 @@ class DualEngineManager(
     fun refreshWebLayout() {
         webController.refreshVideoLayout()
     }
+
+    fun getDecoderModeLabel(): String = exoController.getDecoderModeLabel()
+
+    fun getShortDecoderLabel(): String = exoController.getShortDecoderLabel()
+
+    fun toggleWebRenderCompatMode(): String = webController.toggleWebRenderCompatMode()
+
+    fun getWebRenderModeLabel(): String = webController.getWebRenderModeLabel()
 
     private fun startSourceInternal(sourceIndex: Int, skipSniffCache: Boolean = false) {
         val channel = currentChannel ?: return
@@ -260,8 +270,9 @@ class DualEngineManager(
             return
         }
 
+        val pauseWebForNext = resolvedEngine != EngineType.WEB
         currentEngineType = resolvedEngine
-        silenceAndStopBothEngines()
+        silenceAndStopBothEngines(pauseWebEngine = pauseWebForNext)
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
         listener.onLoadingChanged(true)
@@ -435,11 +446,11 @@ class DualEngineManager(
         }
     }
 
-    private fun silenceAndStopBothEngines() {
+    private fun silenceAndStopBothEngines(pauseWebEngine: Boolean = true) {
         exoController.setMuted(true)
         exoController.pause()
         exoController.hardStop()
-        webController.hardStop()
+        webController.hardStop(pauseEngine = pauseWebEngine)
     }
 
     private fun findNextBackupSourceIndex(totalSources: Int): Int? {

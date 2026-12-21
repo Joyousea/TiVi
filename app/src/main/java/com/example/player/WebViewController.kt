@@ -1,7 +1,9 @@
 package com.example.player
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -52,8 +54,10 @@ class WebViewController(
     enum class UserAgentMode { DESKTOP, MOBILE }
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val prefs = webView.context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val loadGeneration = AtomicLong(0L)
+    private val visualCallbackSeq = AtomicLong(0L)
 
     @Volatile private var activeSessionId: Long = 0L
     @Volatile private var currentUrl: String = ""
@@ -62,6 +66,8 @@ class WebViewController(
     @Volatile private var activeUserAgent: String = DESKTOP_CHROME_UA
     @Volatile var isRawMode: Boolean = false
         private set
+    @Volatile private var webCompatRenderEnabled: Boolean = prefs.getBoolean(KEY_WEB_COMPAT_RENDER, false)
+    @Volatile private var isWebEnginePaused: Boolean = false
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
     @Volatile private var sniffingEnabled: Boolean = true
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
@@ -81,9 +87,9 @@ class WebViewController(
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun configureWebView() {
-        // Use LAYER_TYPE_NONE so Chromium renders straight to the window compositor without a redundant offscreen GPU FBO (prevents green blocks / mosaic / tearing).
-        runCatching { webView.setLayerType(View.LAYER_TYPE_NONE, null) }
-        webView.setBackgroundColor(0xFF000000.toInt())
+        applyWebLayerType()
+        webView.alpha = 1f
+        webView.setBackgroundColor(Color.BLACK)
         webView.isHorizontalScrollBarEnabled = false
         webView.isVerticalScrollBarEnabled = false
         runCatching {
@@ -101,6 +107,7 @@ class WebViewController(
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             useWideViewPort = true
             loadWithOverviewMode = true
+            textZoom = 100
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
             cacheMode = WebSettings.LOAD_DEFAULT
@@ -257,9 +264,13 @@ class WebViewController(
         runOnMainImmediate {
             if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
             cancelPageTimeout()
-            webView.onResume()
-            webView.resumeTimers()
-            webView.alpha = if (isRawMode) 1f else 0f
+            if (isWebEnginePaused) {
+                webView.onResume()
+                webView.resumeTimers()
+                isWebEnginePaused = false
+            }
+            // Keep alpha at 1f at all times so HWUI never creates an implicit saveLayer on WebView; the opaque loading curtain hides init frames cleanly.
+            webView.alpha = 1f
             webView.visibility = View.VISIBLE
             updateWebViewFocusability()
             activeUserAgent = resolveUserAgent(source.userAgent)
@@ -337,8 +348,62 @@ class WebViewController(
         if (isRawMode == enabled) return
         isRawMode = enabled
         runOnMainImmediate {
+            webView.alpha = 1f
             updateWebViewFocusability()
+            if (enabled) {
+                runCatching { webView.evaluateJavascript(RESTORE_VIEWPORT_AND_FLAT_CSS_JS, null) }
+            }
             if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) webView.reload()
+        }
+    }
+
+    fun isWebRenderCompatEnabled(): Boolean = webCompatRenderEnabled
+
+    fun getWebRenderModeLabel(): String = if (webCompatRenderEnabled) WEB_RENDER_LABEL_COMPAT else WEB_RENDER_LABEL_STANDARD
+
+    fun toggleWebRenderCompatMode(): String {
+        webCompatRenderEnabled = !webCompatRenderEnabled
+        prefs.edit().putBoolean(KEY_WEB_COMPAT_RENDER, webCompatRenderEnabled).apply()
+        val label = getWebRenderModeLabel()
+        runOnMainImmediate {
+            applyWebLayerType()
+            if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && webView.visibility == View.VISIBLE) {
+                webView.reload()
+            }
+        }
+        return label
+    }
+
+    private fun applyWebLayerType() {
+        val layerType = if (webCompatRenderEnabled) View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_NONE
+        runCatching { webView.setLayerType(layerType, null) }
+    }
+
+    fun runWhenVisualFrameCommitted(onCommitted: () -> Unit) {
+        runOnMainImmediate {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && webView.visibility == View.VISIBLE) {
+                val fired = AtomicBoolean(false)
+                val complete = Runnable {
+                    if (fired.compareAndSet(false, true)) onCommitted()
+                }
+                mainHandler.postDelayed(complete, VISUAL_STATE_FALLBACK_MS)
+                runCatching {
+                    webView.postVisualStateCallback(
+                        visualCallbackSeq.incrementAndGet(),
+                        object : WebView.VisualStateCallback() {
+                            override fun onComplete(requestId: Long) {
+                                mainHandler.removeCallbacks(complete)
+                                complete.run()
+                            }
+                        }
+                    )
+                }.onFailure {
+                    mainHandler.removeCallbacks(complete)
+                    complete.run()
+                }
+            } else {
+                onCommitted()
+            }
         }
     }
 
@@ -381,7 +446,7 @@ class WebViewController(
                 val fit = activeVideoObjectFit
                 runCatching {
                     webView.evaluateJavascript(
-                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('width','100vw','important');v.style.setProperty('height','100vh','important');v.style.setProperty('object-fit','$fit','important');}});})();",
+                        "(function(){window.__TVAUTO_OBJECT_FIT__='$fit';document.querySelectorAll('video').forEach(function(v){if(v.getAttribute('data-tvauto-fs')==='1'&&v.style){v.style.setProperty('top','0','important');v.style.setProperty('left','0','important');v.style.setProperty('right','0','important');v.style.setProperty('bottom','0','important');v.style.setProperty('width','100%','important');v.style.setProperty('height','100%','important');v.style.setProperty('object-fit','$fit','important');}});})();",
                         null
                     )
                 }
@@ -389,7 +454,7 @@ class WebViewController(
         }
     }
 
-    fun hardStop() {
+    fun hardStop(pauseEngine: Boolean = true) {
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
         sniffEmittedForSession.set(false)
@@ -399,13 +464,16 @@ class WebViewController(
         cancelPageTimeout()
         runOnMainImmediate {
             cancelPageTimeout()
-            webView.alpha = 0f
+            webView.alpha = 1f
             webView.visibility = View.GONE
             runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
             runCatching { webView.stopLoading() }
             runCatching { webView.loadUrl(ABOUT_BLANK) }
-            runCatching { webView.onPause() }
-            runCatching { webView.pauseTimers() }
+            if (pauseEngine && !isWebEnginePaused) {
+                runCatching { webView.onPause() }
+                runCatching { webView.pauseTimers() }
+                isWebEnginePaused = true
+            }
         }
     }
 
@@ -429,11 +497,12 @@ class WebViewController(
 
     private fun injectAppropriateScripts(sessionId: Long, url: String) {
         if (isRawMode) {
+            runCatching { webView.evaluateJavascript(RESTORE_VIEWPORT_AND_FLAT_CSS_JS, null) }
             callbacks.onScriptEvaluated(sessionId, scriptName = null, rawMode = true)
             return
         }
         val fit = activeVideoObjectFit
-        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';", null) }
+        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';$VIEWPORT_AND_FLAT_CSS_BOOTSTRAP_JS", null) }
         val matched = findMatchingUserScripts(url, latestScripts)
         if (matched.isNotEmpty()) {
             for (s in matched) {
@@ -518,6 +587,11 @@ class WebViewController(
     }
 
     companion object {
+        private const val PREFS_NAME = "tiviauto_player_prefs"
+        private const val KEY_WEB_COMPAT_RENDER = "web_compat_software_layer"
+        private const val VISUAL_STATE_FALLBACK_MS = 220L
+        const val WEB_RENDER_LABEL_STANDARD = "网页渲染：标准"
+        const val WEB_RENDER_LABEL_COMPAT = "网页渲染：防花屏"
         private const val ABOUT_BLANK = "about:blank"
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 12_000L
@@ -612,6 +686,26 @@ class WebViewController(
                 "if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
                 "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}" +
                 "if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}"
+
+        private const val VIEWPORT_AND_FLAT_CSS_BOOTSTRAP_JS =
+            "(function(){" +
+                "try{var vp=document.querySelector('meta[name=\"viewport\"]');" +
+                "if(!vp){vp=document.createElement('meta');vp.name='viewport';vp.setAttribute('data-tvauto-created-vp','1');(document.head||document.documentElement).appendChild(vp);}" +
+                "else if(!vp.hasAttribute('data-tvauto-orig-vp')){vp.setAttribute('data-tvauto-orig-vp',vp.getAttribute('content')||'');}" +
+                "vp.setAttribute('content','width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no');}catch(e){}" +
+                "try{var sid='__tvauto_flat_video_style';if(!document.getElementById(sid)){" +
+                "var st=document.createElement('style');st.id=sid;" +
+                "st.textContent='html,body{margin:0!important;padding:0!important;width:100%!important;height:100%!important;overflow:hidden!important;background:#000!important;}video{box-sizing:border-box!important;border:0!important;outline:0!important;border-radius:0!important;clip-path:none!important;filter:none!important;-webkit-filter:none!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important;mix-blend-mode:normal!important;transition:none!important;animation:none!important;will-change:auto!important;image-rendering:auto!important;}';" +
+                "(document.head||document.documentElement).appendChild(st);}}catch(e){}" +
+                "})();"
+
+        private const val RESTORE_VIEWPORT_AND_FLAT_CSS_JS =
+            "(function(){" +
+                "try{var st=document.getElementById('__tvauto_flat_video_style');if(st&&st.parentNode)st.parentNode.removeChild(st);}catch(e){}" +
+                "try{var vp=document.querySelector('meta[name=\"viewport\"]');if(vp){" +
+                "if(vp.getAttribute('data-tvauto-created-vp')==='1'&&vp.parentNode){vp.parentNode.removeChild(vp);}" +
+                "else if(vp.hasAttribute('data-tvauto-orig-vp')){vp.setAttribute('content',vp.getAttribute('data-tvauto-orig-vp')||'');vp.removeAttribute('data-tvauto-orig-vp');}}}catch(e){}" +
+                "})();"
 
         private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
 
@@ -756,7 +850,7 @@ class WebViewController(
                         var f=frames[i],src=(f.getAttribute('src')||'').toLowerCase();
                         if(src.indexOf('brochure')>=0||src.indexOf('banner')>=0)continue;
                         if(f.getAttribute('data-tvauto-fs')!=='1'&&f.style){
-                            f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;';
+                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483647!important;background:#000!important;transform:none!important;filter:none!important;border-radius:0!important;';
                             clearOcclusion(f,d);
                             f.setAttribute('data-tvauto-fs','1');
                         }
@@ -766,14 +860,21 @@ class WebViewController(
                     return false;
                 }
                 function clearOcclusion(node,d){
-                    for(var el=node;el&&el!==d.body&&el!==d.documentElement;el=el.parentElement){
+                    var win=(d&&d.defaultView)||window;
+                    for(var el=node&&node.parentElement;el&&el!==d.body&&el!==d.documentElement;el=el.parentElement){
                         try{
                             if(!el.style)continue;
-                            var cs=window.getComputedStyle?window.getComputedStyle(el):null;
-                            if(!cs||cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
-                            if(cs&&cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
-                            if(cs&&cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
-                            if(cs&&cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','2147483647','important');
+                            var cs=win.getComputedStyle?win.getComputedStyle(el):null;
+                            if(!cs)continue;
+                            if(cs.overflow&&cs.overflow!=='visible')el.style.setProperty('overflow','visible','important');
+                            if(cs.transform&&cs.transform!=='none')el.style.setProperty('transform','none','important');
+                            if(cs.clipPath&&cs.clipPath!=='none')el.style.setProperty('clip-path','none','important');
+                            if(cs.filter&&cs.filter!=='none')el.style.setProperty('filter','none','important');
+                            if(cs.backdropFilter&&cs.backdropFilter!=='none')el.style.setProperty('backdrop-filter','none','important');
+                            if(cs.perspective&&cs.perspective!=='none')el.style.setProperty('perspective','none','important');
+                            if(cs.contain&&cs.contain!=='none')el.style.setProperty('contain','none','important');
+                            if(cs.willChange&&cs.willChange!=='auto')el.style.setProperty('will-change','auto','important');
+                            if(cs.zIndex&&cs.zIndex!=='auto')el.style.setProperty('z-index','auto','important');
                         }catch(e){}
                     }
                 }
@@ -781,9 +882,12 @@ class WebViewController(
                     var v=target.video,d=target.doc,f=target.frame;
                     var fit=window.__TVAUTO_OBJECT_FIT__||'contain';
                     if(v.getAttribute('data-tvauto-fs')!=='1'){
-                        if(f&&f.style)f.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;';
-                        [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');}});
-                        v.style.cssText='position:fixed!important;inset:0!important;width:100vw!important;height:100vh!important;max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;will-change:auto!important;';
+                        if(f&&f.style&&f.getAttribute('data-tvauto-fs')!=='1'){
+                            f.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;border:0!important;margin:0!important;padding:0!important;z-index:2147483646!important;background:#000!important;transform:none!important;filter:none!important;';
+                            f.setAttribute('data-tvauto-fs','1');
+                        }
+                        [d.documentElement,d.body].forEach(function(root){if(root&&root.style){root.style.setProperty('overflow','hidden','important');root.style.setProperty('background','#000','important');root.style.setProperty('margin','0','important');root.style.setProperty('padding','0','important');root.style.setProperty('width','100%','important');root.style.setProperty('height','100%','important');}});
+                        v.style.cssText='position:fixed!important;top:0!important;left:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;margin:0!important;padding:0!important;box-sizing:border-box!important;border:0!important;outline:0!important;border-radius:0!important;clip-path:none!important;transform:none!important;filter:none!important;backdrop-filter:none!important;mix-blend-mode:normal!important;transition:none!important;animation:none!important;opacity:1!important;visibility:visible!important;display:block!important;object-fit:'+fit+'!important;z-index:2147483647!important;background:#000!important;will-change:auto!important;image-rendering:auto!important;';
                         clearOcclusion(v,d);v.setAttribute('data-tvauto-fs','1');
                     }
                 }

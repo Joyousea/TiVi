@@ -76,6 +76,8 @@ class MainActivity : AppCompatActivity() {
     private var isImportInProgress = false
     private var currentRatioLabel = "画面比例"
     private var currentDecoderLabel = "解码切换"
+    private var currentWebRenderLabel = "网页渲染：标准"
+    private var curtainGeneration = 0L
     private val previewUpdateRunnable = Runnable { refreshImportPreview() }
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -181,6 +183,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         listOf(binding.playerView, binding.webView).forEach {
@@ -191,6 +194,9 @@ class MainActivity : AppCompatActivity() {
         applyOverscanAndEdgeToEdgePadding()
         repository = Repository.getInstance(applicationContext)
         dualEngine = DualEngineManager(applicationContext, binding.playerView, binding.webView, repository, dualEngineListener)
+        currentDecoderLabel = dualEngine.getDecoderModeLabel()
+        currentWebRenderLabel = dualEngine.getWebRenderModeLabel()
+        updateManagePlaybackUi()
         setupDrawerRecyclerViews()
         setupQuickBarButtons()
         setupManageDialogButtons()
@@ -472,6 +478,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnManageDecoder.setOnClickListener {
             toggleDecoderModeAndNotify()
+        }
+        binding.btnManageWebRender.setOnClickListener {
+            toggleWebRenderModeAndNotify()
         }
         binding.btnToggleRawMode.setOnClickListener {
             toggleRawMode()
@@ -1049,9 +1058,18 @@ class MainActivity : AppCompatActivity() {
         showToast(decoderLabel)
     }
 
+    private fun toggleWebRenderModeAndNotify() {
+        val label = dualEngine.toggleWebRenderCompatMode()
+        currentWebRenderLabel = label
+        updateManagePlaybackUi()
+        showToast("已切换为$label")
+    }
+
     private fun updateManagePlaybackUi() {
         binding.btnManageRatio.text = currentRatioLabel
-        binding.btnManageDecoder.text = currentDecoderLabel
+        binding.btnManageDecoder.text = "解码：${dualEngine.getShortDecoderLabel()}"
+        binding.btnQuickDecoder.text = dualEngine.getShortDecoderLabel()
+        binding.btnManageWebRender.text = currentWebRenderLabel
     }
 
     private fun closeManageDialog() {
@@ -1110,6 +1128,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showLoadingCurtain(channel: Channel, sourceIndex: Int, engineType: EngineType) {
         if (isCurrentlyInPip()) return
+        curtainGeneration += 1L
         binding.overlayLoadingCurtain.animate().cancel()
         binding.overlayLoadingCurtain.alpha = 1f
         binding.overlayLoadingCurtain.visibility = View.VISIBLE
@@ -1122,13 +1141,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fadeOutLoadingCurtain() {
+        val gen = curtainGeneration
+        binding.overlayLoadingCurtain.animate().cancel()
         if (dualEngine.getCurrentEngineType() == EngineType.WEB) {
             binding.webView.alpha = 1f
-        }
-        binding.overlayLoadingCurtain.animate().cancel()
-        if (binding.overlayLoadingCurtain.visibility == View.VISIBLE) {
-            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(200L).withEndAction {
+            // Wait for Chromium to commit a clean frame, then hide curtain directly without alpha-blending over live video (eliminates tearing flashes).
+            dualEngine.webController.runWhenVisualFrameCommitted {
+                if (gen != curtainGeneration || isFinishing || isDestroyed) return@runWhenVisualFrameCommitted
+                binding.overlayLoadingCurtain.alpha = 1f
                 binding.overlayLoadingCurtain.visibility = View.GONE
+            }
+            return
+        }
+        if (binding.overlayLoadingCurtain.visibility == View.VISIBLE) {
+            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(140L).withEndAction {
+                if (gen == curtainGeneration) {
+                    binding.overlayLoadingCurtain.alpha = 1f
+                    binding.overlayLoadingCurtain.visibility = View.GONE
+                }
             }.start()
         }
     }

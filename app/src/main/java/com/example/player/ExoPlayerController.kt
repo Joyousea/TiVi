@@ -2,6 +2,8 @@ package com.example.player
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Color
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -49,12 +51,14 @@ class ExoPlayerController(
 
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val persistentDeviceId: String = loadOrCreateDeviceId(appContext)
     private val okHttpClient: OkHttpClient = buildCustomOkHttpClient()
 
     @Volatile
-    private var useSoftwareDecoder: Boolean = false
+    private var useSoftwareDecoder: Boolean = loadInitialSoftwareDecoderPref(prefs)
 
+    private var hasAutoFallenBackToSoftware: Boolean = false
     private var resizeModeIndex: Int = 0
 
     private var exoPlayer: ExoPlayer = createExoPlayer(useSoftwareDecoder)
@@ -139,12 +143,27 @@ class ExoPlayerController(
                 return
             }
 
+            // Automatic one-shot fallback from hardware decoder to software decoder on codec failure (fixes green blocks / decode crashes)
+            if (!useSoftwareDecoder &&
+                !hasAutoFallenBackToSoftware &&
+                activeResolvedUrl.isNotBlank() &&
+                isDecoderError(error)
+            ) {
+                hasAutoFallenBackToSoftware = true
+                useSoftwareDecoder = true
+                callbacks.onLoadingStateChanged(session, true)
+                rebuildPlayerAndReload(preferSoftware = true)
+                return
+            }
+
             callbacks.onLoadingStateChanged(session, false)
             callbacks.onStreamError(session, formatConciseError(error))
         }
     }
 
     init {
+        playerView.setBackgroundColor(Color.BLACK)
+        playerView.alpha = 1f
         playerView.player = exoPlayer
         playerView.useController = false
         playerView.keepScreenOn = true
@@ -162,11 +181,11 @@ class ExoPlayerController(
             if (available.isEmpty()) {
                 available
             } else if (preferSoftware) {
-                val software = available.filter { isSoftwareCodecName(it.name) }
-                if (software.isNotEmpty()) software + available.filterNot { isSoftwareCodecName(it.name) } else available
+                val software = available.filter { isSoftwareCodecInfo(it.name, it.softwareOnly) }
+                if (software.isNotEmpty()) software + available.filterNot { info -> software.any { s -> s.name == info.name } } else available
             } else {
-                val hardware = available.filterNot { isSoftwareCodecName(it.name) }
-                if (hardware.isNotEmpty()) hardware + available.filter { isSoftwareCodecName(it.name) } else available
+                val hardware = available.filterNot { info -> isSoftwareCodecInfo(info.name, info.softwareOnly) }
+                if (hardware.isNotEmpty()) hardware + available.filter { info -> hardware.none { h -> h.name == info.name } } else available
             }
         }
         val renderersFactory = DefaultRenderersFactory(appContext)
@@ -181,7 +200,9 @@ class ExoPlayerController(
                 false
             )
             .setHandleAudioBecomingNoisy(true)
-            .build()
+            .build().apply {
+                videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
+            }
     }
 
     fun cycleResizeMode(): String {
@@ -201,13 +222,21 @@ class ExoPlayerController(
 
     fun toggleDecoderMode(): String {
         useSoftwareDecoder = !useSoftwareDecoder
+        hasAutoFallenBackToSoftware = false
         val preferSw = useSoftwareDecoder
-        val label = if (preferSw) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
+        prefs.edit().putBoolean(KEY_PREFER_SOFTWARE_DECODER, preferSw).apply()
+        val label = getDecoderModeLabel()
         mainHandler.post {
             rebuildPlayerAndReload(preferSw)
         }
         return label
     }
+
+    fun isUsingSoftwareDecoder(): Boolean = useSoftwareDecoder
+
+    fun getDecoderModeLabel(): String = if (useSoftwareDecoder) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
+
+    fun getShortDecoderLabel(): String = if (useSoftwareDecoder) "软解" else "硬解"
 
     private fun rebuildPlayerAndReload(preferSoftware: Boolean) {
         val savedSessionId = activeSessionId
@@ -271,6 +300,7 @@ class ExoPlayerController(
             activeResolvedUrl = resolvedUrl
             activeMimeType = preferredMimeType
             hasRetriedWithoutMimeType = false
+            hasAutoFallenBackToSoftware = false
             forbiddenRetryCandidates = buildForbiddenRetryCandidates(
                 streamUrl = resolvedUrl,
                 initialHeaders = RequestHeaders(
@@ -281,6 +311,7 @@ class ExoPlayerController(
             )
             forbiddenRetryIndex = 0
 
+            playerView.alpha = 1f
             playerView.visibility = View.VISIBLE
             callbacks.onLoadingStateChanged(sessionId, true)
 
@@ -458,6 +489,7 @@ class ExoPlayerController(
     companion object {
         private const val PREFS_NAME = "tiviauto_player_prefs"
         private const val KEY_DEVICE_UUID = "persistent_device_uuid"
+        private const val KEY_PREFER_SOFTWARE_DECODER = "prefer_software_decoder"
         private const val BUFFERING_TIMEOUT_MS = 8_000L
         private const val DEFAULT_ACCEPT_HEADER = "*/*"
         private const val MAX_ERROR_MESSAGE_LENGTH = 36
@@ -475,9 +507,71 @@ class ExoPlayerController(
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "画面比例：满屏裁剪"
         )
 
+        private fun loadInitialSoftwareDecoderPref(prefs: android.content.SharedPreferences): Boolean {
+            return if (prefs.contains(KEY_PREFER_SOFTWARE_DECODER)) {
+                prefs.getBoolean(KEY_PREFER_SOFTWARE_DECODER, false)
+            } else {
+                isProbablyEmulator()
+            }
+        }
+
+        fun isProbablyEmulator(): Boolean = detectEmulator(
+            fingerprint = Build.FINGERPRINT.orEmpty(),
+            model = Build.MODEL.orEmpty(),
+            manufacturer = Build.MANUFACTURER.orEmpty(),
+            hardware = Build.HARDWARE.orEmpty(),
+            product = Build.PRODUCT.orEmpty()
+        )
+
+        fun detectEmulator(
+            fingerprint: String,
+            model: String,
+            manufacturer: String,
+            hardware: String,
+            product: String
+        ): Boolean {
+            val fp = fingerprint.lowercase()
+            val md = model.lowercase()
+            val mf = manufacturer.lowercase()
+            val hw = hardware.lowercase()
+            val pr = product.lowercase()
+            return fp.startsWith("generic") ||
+                fp.startsWith("unknown") ||
+                fp.contains("emulator") ||
+                fp.contains("sdk_gphone") ||
+                fp.contains("sdk_x86") ||
+                md.contains("google_sdk") ||
+                md.contains("emulator") ||
+                md.contains("android sdk built for") ||
+                md.contains("sdk_gphone") ||
+                mf.contains("genymotion") ||
+                hw.contains("goldfish") ||
+                hw.contains("ranchu") ||
+                hw.contains("vbox86") ||
+                pr.contains("sdk_gphone") ||
+                pr.contains("emulator") ||
+                pr.contains("simulator") ||
+                pr.contains("vbox86p")
+        }
+
         fun isSoftwareCodecName(codecName: String): Boolean {
             val lower = codecName.trim().lowercase()
             return lower.startsWith("c2.android.") || lower.startsWith("omx.google.")
+        }
+
+        private fun isSoftwareCodecInfo(codecName: String, softwareOnly: Boolean): Boolean {
+            return softwareOnly || isSoftwareCodecName(codecName)
+        }
+
+        fun isDecoderError(error: PlaybackException): Boolean = when (error.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED,
+            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED -> true
+            else -> false
         }
 
         data class RequestHeaders(

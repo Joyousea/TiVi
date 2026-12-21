@@ -850,7 +850,7 @@
                             android:focusableInTouchMode="true"
                             android:maxLines="1"
                             android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusDown="@id/btnManageWebRender"
                             android:nextFocusRight="@id/btnManageDecoder"
                             android:nextFocusUp="@id/btnCloseManage"
                             android:paddingHorizontal="6dp"
@@ -871,7 +871,7 @@
                             android:focusableInTouchMode="true"
                             android:maxLines="1"
                             android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnToggleRawMode"
+                            android:nextFocusDown="@id/btnManageWebRender"
                             android:nextFocusLeft="@id/btnManageRatio"
                             android:nextFocusRight="@id/btnToggleRawMode"
                             android:nextFocusUp="@id/btnCloseManage"
@@ -881,6 +881,26 @@
                             android:textColor="@color/tivi_text_primary"
                             android:textSize="12sp" />
                     </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnManageWebRender"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_focus_button"
+                        android:ellipsize="end"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
+                        android:maxLines="1"
+                        android:minHeight="48dp"
+                        android:nextFocusDown="@id/btnToggleRawMode"
+                        android:nextFocusRight="@id/btnToggleRawMode"
+                        android:nextFocusUp="@id/btnManageRatio"
+                        android:paddingHorizontal="8dp"
+                        android:text="网页渲染：标准"
+                        android:textAllCaps="false"
+                        android:textColor="@color/tivi_text_primary"
+                        android:textSize="12sp" />
                 </LinearLayout>
 
                 <View
