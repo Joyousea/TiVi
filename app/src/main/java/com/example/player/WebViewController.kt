@@ -147,8 +147,9 @@ class WebViewController(
                 if (request != null && !request.isForMainFrame) {
                     val uri = request.url
                     if (uri != null) {
-                        if (!isRawMode && shouldBlockNonEssentialResource(uri)) {
-                            return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+                        if (!isRawMode) {
+                            val blockStatus = getBlockedResourceResponse(uri)
+                            if (blockStatus != null) return blockStatus
                         }
                         if (sniffingEnabled && !isRawMode) {
                             val reqUrl = uri.toString()
@@ -195,14 +196,7 @@ class WebViewController(
                 if (isRawMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 val previous = currentUrl
                 if (targetUrl == previous) return
-                val isYouTubeWatchNav = targetUrl.contains("youtube.com/watch", true) &&
-                    (!previous.contains("youtube.com/watch", true) ||
-                        targetUrl.substringAfter("v=", "").substringBefore("&") != previous.substringAfter("v=", "").substringBefore("&"))
-                val isYouTubeLiveOrVideosNav = targetUrl.contains("youtube.com/", true) &&
-                    (targetUrl.contains("/live", true) || targetUrl.contains("/videos", true)) &&
-                    previous != targetUrl && !previous.contains("/watch", true)
-                val isLivePathNav = targetUrl.contains("/live", true) && !previous.contains("/live", true)
-                if (isYouTubeWatchNav || isYouTubeLiveOrVideosNav || isLivePathNav) {
+                if (shouldReinjectOnHistoryChange(previous, targetUrl)) {
                     val session = activeSessionId
                     val generation = loadGeneration.get()
                     runOnMainImmediate {
@@ -658,19 +652,74 @@ class WebViewController(
         )
         private val AD_OR_SEGMENT_PATH_REGEX = Regex("""(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""", RegexOption.IGNORE_CASE)
 
-        private fun shouldBlockNonEssentialResource(uri: Uri): Boolean {
+        private fun getBlockedResourceResponse(uri: Uri): WebResourceResponse? {
             val scheme = uri.scheme?.lowercase().orEmpty()
-            if (scheme != "http" && scheme != "https") return false
+            if (scheme != "http" && scheme != "https") return null
             val path = uri.path?.lowercase().orEmpty()
-            if (PROTECTED_WEB_EXTS.any { path.endsWith(it) }) return false
+            if (PROTECTED_WEB_EXTS.any { path.endsWith(it) }) return null
             val host = uri.host?.lowercase().orEmpty()
-            if (host.isBlank()) return false
-            if ((host.contains("youtube.com") || host.contains("youtube-nocookie.com")) &&
-                YOUTUBE_BLOAT_PATHS.any { path.startsWith(it) }
-            ) {
-                return true
+            if (host.isBlank()) return null
+            if (isYoutubeBloatPath(host, path)) {
+                // Return 204 No Content so YouTube player fetch/beacon promises resolve cleanly without errors
+                return WebResourceResponse(
+                    "text/plain",
+                    "UTF-8",
+                    204,
+                    "No Content",
+                    emptyMap(),
+                    ByteArrayInputStream(ByteArray(0))
+                )
             }
-            return AD_HOST_KEYWORDS.any { host.contains(it) }
+            if (AD_HOST_KEYWORDS.any { host.contains(it) }) {
+                return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
+            }
+            return null
+        }
+
+        fun isYoutubeBloatPath(host: String, path: String): Boolean {
+            val lowerHost = host.lowercase()
+            val lowerPath = path.lowercase()
+            val isYtHost = lowerHost.contains("youtube.com") || lowerHost.contains("youtube-nocookie.com")
+            return isYtHost && YOUTUBE_BLOAT_PATHS.any { lowerPath.startsWith(it) }
+        }
+
+        fun extractYouTubeVideoId(rawUrl: String): String {
+            val lower = rawUrl.lowercase()
+            if (lower.contains("youtu.be/")) {
+                return rawUrl.substringAfter("youtu.be/", "")
+                    .substringBefore('?')
+                    .substringBefore('&')
+                    .substringBefore('#')
+                    .trim('/')
+            }
+            if (lower.contains("v=")) {
+                return rawUrl.substringAfter("v=", "")
+                    .substringBefore('&')
+                    .substringBefore('#')
+            }
+            return ""
+        }
+
+        fun shouldReinjectOnHistoryChange(previousUrl: String, targetUrl: String): Boolean {
+            if (targetUrl.isBlank() || targetUrl == previousUrl) return false
+            val targetLower = targetUrl.lowercase()
+            val prevLower = previousUrl.lowercase()
+            val isTargetYt = targetLower.contains("youtube.com/") || targetLower.contains("youtu.be/")
+            val isPrevYt = prevLower.contains("youtube.com/") || prevLower.contains("youtu.be/")
+
+            val isTargetWatch = isTargetYt && (targetLower.contains("/watch") || targetLower.contains("youtu.be/"))
+            val isPrevWatch = isPrevYt && (prevLower.contains("/watch") || prevLower.contains("youtu.be/"))
+            if (isTargetWatch) {
+                if (!isPrevWatch) return true
+                val nextId = extractYouTubeVideoId(targetUrl)
+                val prevId = extractYouTubeVideoId(previousUrl)
+                if (nextId.isNotBlank() && nextId != prevId) return true
+            }
+            val isYtTabNav = isTargetYt &&
+                (targetLower.contains("/live") || targetLower.contains("/videos") || targetLower.contains("/streams")) &&
+                !isPrevWatch
+            if (isYtTabNav) return true
+            return targetLower.contains("/live") && !prevLower.contains("/live")
         }
 
         private val YOUTUBE_BLOAT_PATHS = listOf(

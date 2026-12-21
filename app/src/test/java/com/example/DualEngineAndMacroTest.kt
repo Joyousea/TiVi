@@ -382,4 +382,73 @@ class DualEngineAndMacroTest {
         assertTrue(ExoPlayerController.isDecoderError(decoderErr))
         assertFalse(ExoPlayerController.isDecoderError(networkErr))
     }
+
+    @Test
+    fun `kernel helpers handle adaptive cap, live window error, and extended FAST macros`() {
+        assertEquals(1280 to 720, ExoPlayerController.resolveAdaptiveVideoCap(isEmulator = true))
+        assertEquals(1920 to 1080, ExoPlayerController.resolveAdaptiveVideoCap(isEmulator = false))
+
+        val behindLiveErr = androidx.media3.common.PlaybackException(
+            "Behind live window",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        )
+        val timeoutErr = androidx.media3.common.PlaybackException(
+            "Timeout",
+            null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+        )
+        assertTrue(ExoPlayerController.isBehindLiveWindowError(behindLiveErr))
+        assertFalse(ExoPlayerController.isBehindLiveWindowError(timeoutErr))
+
+        val fastUrl = "https://stream.amagi.tv/playlist.m3u8?lmt=%5BLMT%5D&dns=[DNS]&us_privacy=%5BUS_PRIVACY%5D&country=[COUNTRY]&live=[CONTENT_LIVE]&ifa_type=[IFA_TYPE]&app=[APP_NAME]&cb=%5BNONCE%5D"
+        val resolved = ExoPlayerController.resolveDynamicMacros(fastUrl, "dev-1")
+        assertTrue(resolved.contains("lmt=0"))
+        assertTrue(resolved.contains("dns=0"))
+        assertTrue(resolved.contains("us_privacy=1---"))
+        assertTrue(resolved.contains("country=US"))
+        assertTrue(resolved.contains("live=1"))
+        assertTrue(resolved.contains("ifa_type=aaid"))
+        assertTrue(resolved.contains("app=TiviAuto"))
+        assertFalse(resolved.contains("NONCE"))
+        assertFalse(resolved.contains("LMT"))
+    }
+
+    @Test
+    fun `WebViewController YouTube bloat path and SPA history helpers classify accurately`() {
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/youtubei/v1/player/ad_break"))
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/live_chat"))
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/api/stats/playback"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/watch"))
+        assertFalse(WebViewController.isYoutubeBloatPath("rr1---sn-abc.googlevideo.com", "/videoplayback"))
+
+        assertEquals("dQw4w9WgXcQ", WebViewController.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s"))
+        assertEquals("abc123", WebViewController.extractYouTubeVideoId("https://youtu.be/abc123?si=xyz"))
+        assertEquals("xyz789", WebViewController.extractYouTubeVideoId("https://m.youtube.com/watch?app=m&v=xyz789"))
+
+        assertTrue(
+            WebViewController.shouldReinjectOnHistoryChange(
+                "https://www.youtube.com/@DreamWorksTV/live",
+                "https://www.youtube.com/watch?v=abc123"
+            )
+        )
+        assertTrue(
+            WebViewController.shouldReinjectOnHistoryChange(
+                "https://www.youtube.com/@DreamWorksTV/live",
+                "https://www.youtube.com/@DreamWorksTV/videos"
+            )
+        )
+        assertTrue(
+            WebViewController.shouldReinjectOnHistoryChange(
+                "https://m.youtube.com/watch?v=oldId",
+                "https://m.youtube.com/watch?v=newId"
+            )
+        )
+        assertFalse(
+            WebViewController.shouldReinjectOnHistoryChange(
+                "https://www.youtube.com/watch?v=sameId",
+                "https://www.youtube.com/watch?v=sameId&t=10"
+            )
+        )
+    }
 }

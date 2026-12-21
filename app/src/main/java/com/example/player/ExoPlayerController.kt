@@ -23,13 +23,17 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.model.StreamSource
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import java.net.URI
 import java.net.URLEncoder
 import java.security.SecureRandom
@@ -88,13 +92,21 @@ class ExoPlayerController(
     private var hasRenderedFirstFrame: Boolean = false
     private var forbiddenRetryCandidates: List<RequestHeaders> = emptyList()
     private var forbiddenRetryIndex: Int = 0
+    private var behindLiveRecoveries: Int = 0
+    private var lastObservedPositionMs: Long = C.TIME_UNSET
+    private var frozenTickCount: Int = 0
+    private var hasPerformedStallReseek: Boolean = false
     private var bufferingTimeoutRunnable: Runnable? = null
+    private var stallWatchdogRunnable: Runnable? = null
 
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
             val session = activeSessionId
             hasRenderedFirstFrame = true
+            frozenTickCount = 0
+            lastObservedPositionMs = exoPlayer.currentPosition
             cancelBufferingTimeout()
+            scheduleStallWatchdog(session)
             callbacks.onLoadingStateChanged(session, false)
             callbacks.onFirstFrameRendered(session)
         }
@@ -103,15 +115,20 @@ class ExoPlayerController(
             val session = activeSessionId
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
+                    cancelStallWatchdog()
                     callbacks.onLoadingStateChanged(session, true)
                     scheduleBufferingTimeout(session)
                 }
                 Player.STATE_READY -> {
                     cancelBufferingTimeout()
                     callbacks.onLoadingStateChanged(session, false)
+                    if (hasRenderedFirstFrame && exoPlayer.playWhenReady) {
+                        scheduleStallWatchdog(session)
+                    }
                 }
                 Player.STATE_ENDED, Player.STATE_IDLE -> {
                     cancelBufferingTimeout()
+                    cancelStallWatchdog()
                 }
             }
         }
@@ -120,6 +137,23 @@ class ExoPlayerController(
             val session = activeSessionId
             if (session == 0L) return
             cancelBufferingTimeout()
+            cancelStallWatchdog()
+
+            // Classic live-TV kernel recovery: seek back to live edge when playlist window advances
+            if (isBehindLiveWindowError(error) &&
+                activeResolvedUrl.isNotBlank() &&
+                behindLiveRecoveries < MAX_BEHIND_LIVE_RECOVERIES
+            ) {
+                behindLiveRecoveries += 1
+                frozenTickCount = 0
+                lastObservedPositionMs = C.TIME_UNSET
+                callbacks.onLoadingStateChanged(session, true)
+                exoPlayer.seekToDefaultPosition()
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+                scheduleBufferingTimeout(session)
+                return
+            }
 
             // Retry HTTP 403 with alternate Referer/Origin or IPTV player UA (bounded, distinct strategies)
             if (isHttp403Error(error) &&
@@ -197,6 +231,22 @@ class ExoPlayerController(
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(codecSelector)
+        val (maxW, maxH) = resolveAdaptiveVideoCap(isProbablyEmulator())
+        val trackSelector = DefaultTrackSelector(appContext).apply {
+            setParameters(
+                buildUponParameters()
+                    .setMaxVideoSize(maxW, maxH)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedSampleRateAdaptiveness(true)
+                    .setAllowMultipleAdaptiveSelections(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+                    .setTunnelingEnabled(false)
+            )
+        }
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(appContext)
+            .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE_BPS)
+            .build()
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ LIVE_MIN_BUFFER_MS,
@@ -207,6 +257,8 @@ class ExoPlayerController(
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         return ExoPlayer.Builder(appContext, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -262,6 +314,7 @@ class ExoPlayerController(
         val savedVolume = exoPlayer.volume
 
         cancelBufferingTimeout()
+        cancelStallWatchdog()
         exoPlayer.removeListener(playerListener)
         playerView.player = null
         exoPlayer.release()
@@ -284,6 +337,7 @@ class ExoPlayerController(
         mainHandler.post {
             activeSessionId = sessionId
             cancelBufferingTimeout()
+            cancelStallWatchdog()
 
             val headerUa = extraHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value?.trim().orEmpty()
             val headerRef = extraHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value?.trim().orEmpty()
@@ -318,6 +372,10 @@ class ExoPlayerController(
             hasRetriedWithoutMimeType = false
             hasRenderedFirstFrame = false
             hasAutoFallenBackToSoftware = false
+            behindLiveRecoveries = 0
+            lastObservedPositionMs = C.TIME_UNSET
+            frozenTickCount = 0
+            hasPerformedStallReseek = false
             forbiddenRetryCandidates = buildForbiddenRetryCandidates(
                 streamUrl = resolvedUrl,
                 initialHeaders = RequestHeaders(
@@ -359,6 +417,7 @@ class ExoPlayerController(
         val mediaSource = if (mimeType == MimeTypes.APPLICATION_M3U8) {
             HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
+                .setTimestampAdjusterInitializationTimeoutMs(HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS)
                 .setLoadErrorHandlingPolicy(errorPolicy)
                 .createMediaSource(mediaItem)
         } else {
@@ -408,6 +467,7 @@ class ExoPlayerController(
 
     fun pause() {
         mainHandler.post {
+            cancelStallWatchdog()
             exoPlayer.playWhenReady = false
             exoPlayer.pause()
         }
@@ -417,12 +477,16 @@ class ExoPlayerController(
         mainHandler.post {
             exoPlayer.playWhenReady = true
             exoPlayer.play()
+            if (hasRenderedFirstFrame && exoPlayer.playbackState == Player.STATE_READY) {
+                scheduleStallWatchdog(activeSessionId)
+            }
         }
     }
 
     fun hardStop() {
         runOnMainImmediate {
             cancelBufferingTimeout()
+            cancelStallWatchdog()
             activeSessionId = 0L
             activeResolvedUrl = ""
             activeMimeType = null
@@ -430,6 +494,10 @@ class ExoPlayerController(
             activeExtraHeaders = emptyMap()
             hasRetriedWithoutMimeType = false
             hasRenderedFirstFrame = false
+            behindLiveRecoveries = 0
+            lastObservedPositionMs = C.TIME_UNSET
+            frozenTickCount = 0
+            hasPerformedStallReseek = false
             forbiddenRetryCandidates = emptyList()
             forbiddenRetryIndex = 0
             exoPlayer.playWhenReady = false
@@ -445,6 +513,7 @@ class ExoPlayerController(
 
     fun release() {
         cancelBufferingTimeout()
+        cancelStallWatchdog()
         mainHandler.post {
             exoPlayer.removeListener(playerListener)
             playerView.player = null
@@ -469,6 +538,52 @@ class ExoPlayerController(
     private fun cancelBufferingTimeout() {
         bufferingTimeoutRunnable?.let { mainHandler.removeCallbacks(it) }
         bufferingTimeoutRunnable = null
+    }
+
+    private fun scheduleStallWatchdog(sessionId: Long) {
+        cancelStallWatchdog()
+        if (sessionId == 0L) return
+        val runnable = object : Runnable {
+            override fun run() {
+                if (sessionId != activeSessionId) return
+                if (!hasRenderedFirstFrame || !exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) {
+                    return
+                }
+                val pos = exoPlayer.currentPosition
+                val prev = lastObservedPositionMs
+                if (prev != C.TIME_UNSET && kotlin.math.abs(pos - prev) < STALL_MIN_PROGRESS_MS) {
+                    frozenTickCount += 1
+                    if (exoPlayer.isCurrentMediaItemLive && !hasPerformedStallReseek && frozenTickCount >= STALL_RESEEK_TICKS) {
+                        hasPerformedStallReseek = true
+                        frozenTickCount = 0
+                        lastObservedPositionMs = C.TIME_UNSET
+                        exoPlayer.seekToDefaultPosition()
+                        exoPlayer.prepare()
+                        exoPlayer.playWhenReady = true
+                        scheduleBufferingTimeout(sessionId)
+                        return
+                    }
+                    if (frozenTickCount >= STALL_FAILOVER_TICKS) {
+                        cancelStallWatchdog()
+                        callbacks.onLoadingStateChanged(sessionId, false)
+                        callbacks.onStreamError(sessionId, "画面停滞，正在切换线路")
+                        return
+                    }
+                } else {
+                    lastObservedPositionMs = pos
+                    frozenTickCount = 0
+                    hasPerformedStallReseek = false
+                }
+                mainHandler.postDelayed(this, STALL_CHECK_INTERVAL_MS)
+            }
+        }
+        stallWatchdogRunnable = runnable
+        mainHandler.postDelayed(runnable, STALL_CHECK_INTERVAL_MS)
+    }
+
+    private fun cancelStallWatchdog() {
+        stallWatchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        stallWatchdogRunnable = null
     }
 
     @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
@@ -515,7 +630,14 @@ class ExoPlayerController(
             chain.proceed(requestBuilder.build())
         }
 
+        val dispatcher = Dispatcher().apply {
+            maxRequests = OKHTTP_MAX_REQUESTS
+            maxRequestsPerHost = OKHTTP_MAX_REQUESTS_PER_HOST
+        }
+
         return OkHttpClient.Builder()
+            .dispatcher(dispatcher)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .retryOnConnectionFailure(true)
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -544,9 +666,26 @@ class ExoPlayerController(
         private const val LIVE_MAX_OFFSET_MS = 15_000L
         private const val LIVE_MIN_SPEED = 0.97f
         private const val LIVE_MAX_SPEED = 1.03f
+        private const val INITIAL_BITRATE_ESTIMATE_BPS = 2_500_000L
+        private const val HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS = 10_000L
+        private const val MAX_BEHIND_LIVE_RECOVERIES = 2
+        private const val STALL_CHECK_INTERVAL_MS = 5_000L
+        private const val STALL_MIN_PROGRESS_MS = 250L
+        private const val STALL_RESEEK_TICKS = 2
+        private const val STALL_FAILOVER_TICKS = 3
+        private const val OKHTTP_MAX_REQUESTS = 32
+        private const val OKHTTP_MAX_REQUESTS_PER_HOST = 12
         private const val MIN_LOADABLE_RETRY_COUNT = 3
         private const val DEFAULT_ACCEPT_HEADER = "*/*"
         private const val MAX_ERROR_MESSAGE_LENGTH = 36
+
+        fun resolveAdaptiveVideoCap(isEmulator: Boolean): Pair<Int, Int> {
+            return if (isEmulator) 1280 to 720 else 1920 to 1080
+        }
+
+        fun isBehindLiveWindowError(error: PlaybackException): Boolean {
+            return error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        }
 
         const val DEFAULT_BROWSER_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -782,6 +921,7 @@ class ExoPlayerController(
             }
             val encodedUa = runCatching { URLEncoder.encode(userAgent, "UTF-8") }
                 .getOrDefault("Mozilla%2F5.0")
+            val nonce = System.currentTimeMillis().toString()
 
             return rawUrl
                 .replace("%5BDEVICE_ID%5D", deviceId, ignoreCase = true)
@@ -790,6 +930,22 @@ class ExoPlayerController(
                 .replace("[UA]", encodedUa, ignoreCase = true)
                 .replace("%5BGDPR%5D", "0", ignoreCase = true)
                 .replace("[GDPR]", "0", ignoreCase = true)
+                .replace("%5BLMT%5D", "0", ignoreCase = true)
+                .replace("[LMT]", "0", ignoreCase = true)
+                .replace("%5BDNS%5D", "0", ignoreCase = true)
+                .replace("[DNS]", "0", ignoreCase = true)
+                .replace("%5BUS_PRIVACY%5D", "1---", ignoreCase = true)
+                .replace("[US_PRIVACY]", "1---", ignoreCase = true)
+                .replace("%5BCOUNTRY%5D", "US", ignoreCase = true)
+                .replace("[COUNTRY]", "US", ignoreCase = true)
+                .replace("%5BCONTENT_LIVE%5D", "1", ignoreCase = true)
+                .replace("[CONTENT_LIVE]", "1", ignoreCase = true)
+                .replace("%5BIFA_TYPE%5D", "aaid", ignoreCase = true)
+                .replace("[IFA_TYPE]", "aaid", ignoreCase = true)
+                .replace("%5BAPP_NAME%5D", "TiviAuto", ignoreCase = true)
+                .replace("[APP_NAME]", "TiviAuto", ignoreCase = true)
+                .replace("%5BNONCE%5D", nonce, ignoreCase = true)
+                .replace("[NONCE]", nonce, ignoreCase = true)
         }
     }
 }

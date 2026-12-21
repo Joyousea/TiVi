@@ -473,6 +473,18 @@ class DualEngineManager(
                     add("manifest.googlevideo.com")
                     add("i.ytimg.com")
                 }
+                if (h.contains("jmp2.uk")) {
+                    add("cfd-v4-service-channel-stitcher-use1-1.prd.pluto.tv")
+                }
+                if (h.contains("pbskids.org")) {
+                    add("livestream.pbskids.org")
+                }
+                if (h.contains("bloomberg.com")) {
+                    add("www.bloomberg.com")
+                }
+                if (h.contains("france24.com")) {
+                    add("live.france24.com")
+                }
             }
         }
         val hosts = (baseHosts + extraHosts).distinct()
