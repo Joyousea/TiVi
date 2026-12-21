@@ -655,6 +655,7 @@ class Repository private constructor(private val appContext: Context) {
             channelsCache.addAll(filtered)
             if (mergeMissingOfficialWebChannelsLocked(defaultWeb)) channelsDirty = true
             if (mergeMissingBuiltinIptvChannelsLocked(defaultIptv)) channelsDirty = true
+            if (mergeMissingBuiltinDefaultM3uChannelsLocked()) channelsDirty = true
         } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultIptv)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
@@ -692,9 +693,14 @@ class Repository private constructor(private val appContext: Context) {
                 val shouldPromote = preferredUrl.isNotBlank() && curFirst != preferredUrl && (
                     (preferredUrl.contains("tv.cctv.com/live/") && curFirst.contains("yangshipin.cn")) ||
                     curFirst.contains("hkatv.com/live") ||
+                    curFirst.contains("hkatv.com/zh-CN") ||
                     curFirst.contains("setn.com/Online.aspx") ||
                     curFirst.contains("pts.org.tw/live.html") ||
+                    curFirst.equals("https://www.pts.org.tw/", ignoreCase = true) ||
                     curFirst.contains("mnews.tw/live") ||
+                    curFirst.equals("https://www.mnews.tw/", ignoreCase = true) ||
+                    curFirst.equals("https://ctinews.com/live", ignoreCase = true) ||
+                    (preferredUrl.contains("youtube.com/@") && curFirst.contains("youtube.com/watch?v=")) ||
                     (preferredUrl.contains("rthk.hk/tv/dtt") && curFirst.equals("https://www.rthk.hk/tv", ignoreCase = true))
                 )
                 if (shouldPromote) {
@@ -742,6 +748,39 @@ class Repository private constructor(private val appContext: Context) {
                         channelsCache[idx] = existing.copy(sources = merged, logo = newLogo, tvgId = newTvgId)
                         changed = true
                     }
+                }
+            }
+        }
+        return changed
+    }
+
+    private fun mergeMissingBuiltinDefaultM3uChannelsLocked(): Boolean {
+        if (channelsCache.none { it.sourceType == SourceType.SUBSCRIPTION }) return false
+        val builtinHkTw = runCatching {
+            parseM3u(appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, SourceType.SUBSCRIPTION)
+                .filter { it.group == GROUP_HK_TW || it.group == GROUP_TAIWAN }
+        }.getOrDefault(emptyList())
+        if (builtinHkTw.isEmpty()) return false
+        var changed = false
+        val nameIndex = HashMap<String, Int>()
+        channelsCache.forEachIndexed { i, ch ->
+            if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.EXO }) {
+                nameIndex[normalizeChannelMatchKey(ch.name)] = i
+            }
+        }
+        for (incoming in builtinHkTw) {
+            val key = normalizeChannelMatchKey(incoming.name)
+            val idx = nameIndex[key]
+            if (idx == null) {
+                channelsCache.add(incoming.deepCopy())
+                nameIndex[key] = channelsCache.lastIndex
+                changed = true
+            } else {
+                val existing = channelsCache[idx]
+                val merged = existing.sources.map { it.copy() }.toMutableList()
+                if (appendUniqueSources(merged, incoming.sources)) {
+                    channelsCache[idx] = existing.copy(sources = merged, tvgId = existing.tvgId.ifBlank { incoming.tvgId })
+                    changed = true
                 }
             }
         }

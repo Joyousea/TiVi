@@ -357,4 +357,59 @@ class RepositoryTest {
         val chLocal = parsed.first { it.name == "本地频道" }
         assertEquals("地方组", chLocal.group)
     }
+
+    @Test
+    fun `all 9 HK TW broadcasters have dedicated scripts and multi-line backup sources including RTHK HLS`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        val channels = repo.getChannelsSnapshot()
+        val rthk31Hls = channels.firstOrNull { it.name == "RTHK 31（高清直连）" }
+        val rthk32Hls = channels.firstOrNull { it.name == "RTHK 32（高清直连）" }
+        assertNotNull(rthk31Hls)
+        assertNotNull(rthk32Hls)
+        assertEquals(Repository.GROUP_HK_TW, rthk31Hls!!.group)
+        assertEquals(2, rthk31Hls.sources.size)
+        assertTrue(rthk31Hls.sources.all { it.engine == EngineType.EXO })
+        assertTrue(rthk31Hls.sources.first().url.contains("rthktv31-live.akamaized.net"))
+        assertTrue(channels.any { it.name == "RTHK 33（高清直连）" && it.sources.first().engine == EngineType.EXO })
+        assertTrue(channels.any { it.name == "RTHK 34（高清直连）" && it.sources.first().engine == EngineType.EXO })
+        assertTrue(channels.any { it.name == "RTHK 35（高清直连）" && it.sources.first().engine == EngineType.EXO })
+
+        val webBackupExpectations = mapOf(
+            "亚视新闻 ATV" to "youtube.com/@atvhongkong/live",
+            "TVBS 新闻台 (24H)" to "youtube.com/@TVBSNEWS01/live",
+            "三立新闻 iNEWS (24H)" to "youtube.com/@setnews-ch54/live",
+            "东森新闻 EBC (24H)" to "youtube.com/@newsebc/live",
+            "民视新闻 FTV (24H)" to "youtube.com/@FTV_News/live",
+            "中天新闻 CTi (24H)" to "youtube.com/@中天電視CtiTv/live",
+            "公视 PTS Live" to "youtube.com/@ptslivestream/live",
+            "镜新闻 MNews" to "youtube.com/@mnews-tw/live"
+        )
+        webBackupExpectations.forEach { (name, expectedSub) ->
+            val ch = channels.firstOrNull { it.name == name }
+            assertNotNull("Missing channel: $name", ch)
+            assertTrue("$name should have backup sources", ch!!.sources.size >= 2)
+            assertTrue("$name missing $expectedSub", ch.sources.any { it.url.contains(expectedSub) })
+        }
+
+        val scriptUrls = listOf(
+            "https://www.rthk.hk/tv/dtt31",
+            "https://www.hkatv.com/",
+            "https://news.tvbs.com.tw/live/news4k",
+            "https://www.setn.com/Live/Default.aspx",
+            "https://news.ebc.net.tw/live",
+            "https://www.ftvnews.com.tw/live/live-video/1/live.html",
+            "https://ctinews.com/live",
+            "https://news.pts.org.tw/",
+            "https://www.mnews.tw/",
+            "https://www.youtube.com/@TVBSNEWS01/live"
+        )
+        scriptUrls.forEach { url ->
+            val matched = repo.findMatchingScripts(url)
+            assertTrue("Missing dedicated script for $url", matched.isNotEmpty())
+            assertTrue("Script for $url missing guard", matched.first().jsCode.contains("__TVAUTO_SITE_INJECTED__"))
+        }
+    }
 }

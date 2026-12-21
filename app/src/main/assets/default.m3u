@@ -15,6 +15,20 @@ https://cdn3.indevs.in/stream/live/aec/
 https://cdn3.indevs.in/stream/live/iqiyi/
 #EXTINF:-1 group-title="港台频道",Astro 欢喜台
 https://cdn3.indevs.in/stream/live/hxt/
+#EXTINF:-1 tvg-id="RTHKTV31.hk" group-title="港台频道",RTHK 31（高清直连）
+https://rthktv31-live.akamaized.net/hls/live/2036818/RTHKTV31/master.m3u8
+#EXTINF:-1 tvg-id="RTHKTV31.hk" group-title="港台频道",RTHK 31（高清直连）
+https://www.rthk.hk/feeds/dtt/rthktv31_https.m3u8
+#EXTINF:-1 tvg-id="RTHKTV32.hk" group-title="港台频道",RTHK 32（高清直连）
+https://rthktv32-live.akamaized.net/hls/live/2036819/RTHKTV32/master.m3u8
+#EXTINF:-1 tvg-id="RTHKTV32.hk" group-title="港台频道",RTHK 32（高清直连）
+https://www.rthk.hk/feeds/dtt/rthktv32_https.m3u8
+#EXTINF:-1 tvg-id="RTHKTV33.hk" group-title="港台频道",RTHK 33（高清直连）
+https://rthktv33-live.akamaized.net/hls/live/2101641/RTHKTV33/master.m3u8
+#EXTINF:-1 tvg-id="RTHKTV34.hk" group-title="港台频道",RTHK 34（高清直连）
+https://rthktv34-live.akamaized.net/hls/live/2101642/RTHKTV34/master.m3u8
+#EXTINF:-1 tvg-id="RTHKTV35.hk" group-title="港台频道",RTHK 35（高清直连）
+https://rthktv35-live.akamaized.net/hls/live/2101643/RTHKTV35/master.m3u8
 #EXTINF:-1 group-title="国际频道",CNN
 https://d3bp6dwmpbdajl.cloudfront.net/v1/master/3722c60a815c199d9c0ef36c5b73da68a62b09d1/cc-ury0meh5m4nzm/index.m3u8
 #EXTINF:-1 group-title="国际频道",BBC News

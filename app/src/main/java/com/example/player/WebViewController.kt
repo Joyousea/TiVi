@@ -189,6 +189,26 @@ class WebViewController(
                 }
             }
 
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                val targetUrl = url.orEmpty()
+                if (isRawMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
+                val previous = currentUrl
+                if (targetUrl == previous) return
+                val isYouTubeWatchNav = targetUrl.contains("youtube.com/watch", true) && !previous.contains("youtube.com/watch", true)
+                val isLivePathNav = targetUrl.contains("/live", true) && !previous.contains("/live", true)
+                if (isYouTubeWatchNav || isLivePathNav) {
+                    val session = activeSessionId
+                    val generation = loadGeneration.get()
+                    runOnMainImmediate {
+                        if (session != activeSessionId || generation != loadGeneration.get() || isRawMode) return@runOnMainImmediate
+                        currentUrl = targetUrl
+                        view?.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null)
+                        injectAppropriateScripts(session, targetUrl)
+                    }
+                }
+            }
+
             override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 val status = errorResponse?.statusCode ?: return
@@ -570,6 +590,19 @@ class WebViewController(
             if (rawUrl.isNullOrBlank()) return
             trySniffStreamUrl(rawUrl, emptyMap())
         }
+
+        @JavascriptInterface
+        fun onStreamError(reason: String?) {
+            val session = activeSessionId
+            val generation = loadGeneration.get()
+            val msg = reason?.trim()?.takeIf { it.isNotBlank() } ?: "网页视频不可用"
+            mainHandler.post {
+                if (session == activeSessionId && generation == loadGeneration.get() && !firstFrameNotifiedForSession && !isRawMode) {
+                    cancelPageTimeout()
+                    callbacks.onStreamError(session, msg)
+                }
+            }
+        }
     }
 
     companion object {
@@ -583,7 +616,7 @@ class WebViewController(
             return WebRenderMode.values().firstOrNull { it.name == saved } ?: WebRenderMode.HARDWARE
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
-        const val PAGE_LOAD_TIMEOUT_MS = 12_000L
+        const val PAGE_LOAD_TIMEOUT_MS = 15_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
@@ -683,7 +716,7 @@ class WebViewController(
             (function(){
                 if(window.__TIVIAUTO_INJECTED__||window.__TIVIAUTO_RESIZE_ACTIVE__)return;
                 window.__TIVIAUTO_INJECTED__=true;window.__TIVIAUTO_RESIZE_ACTIVE__=true;
-                var startTs=Date.now(),notified=false,stopped=false;
+                var startTs=Date.now(),notified=false,stopped=false,muteFallback=false,unmuteTried=false;
                 var PLAY_BTNS=['.play-btn','.btn-play','.vjs-big-play-button','.prism-big-play-btn','.xgplayer-start','.dplayer-play-icon','.txp_btn_play','.cntv-play-btn','.ytp-large-play-button','[data-action="play"]','[aria-label*="播放"]','[aria-label*="Play" i]'];
                 function stopTimer(){
                     stopped=true;
@@ -692,11 +725,14 @@ class WebViewController(
                 }
                 function unmuteAndPlay(v){
                     try{
-                        if(v.muted||v.volume<1.0){v.muted=false;v.volume=1.0;v.removeAttribute('muted');}
+                        if(!muteFallback&&!unmuteTried){
+                            unmuteTried=true;
+                            if(v.muted||v.volume<1.0){v.muted=false;v.volume=1.0;v.removeAttribute('muted');}
+                        }
                         if(v.paused){
                             var p=v.play();
                             if(p&&typeof p.catch==='function'){
-                                p.catch(function(){try{v.muted=true;var p2=v.play();if(p2&&typeof p2.catch==='function')p2.catch(function(){});}catch(e){}});
+                                p.catch(function(){muteFallback=true;try{v.muted=true;var p2=v.play();if(p2&&typeof p2.catch==='function')p2.catch(function(){});}catch(e){}});
                             }
                         }
                     }catch(e){}
