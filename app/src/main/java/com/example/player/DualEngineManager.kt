@@ -312,11 +312,26 @@ class DualEngineManager(
                 exoController.play(sessionId, source)
             }
             EngineType.WEB -> {
-                if (isNewsOrKidsGroup(channel.group) &&
-                    YouTubeStreamResolver.isYouTubeUrl(source.url) &&
+                if (YouTubeStreamResolver.isYouTubeUrl(source.url) &&
                     !webController.isRawMode &&
                     !skipSniffCache
                 ) {
+                    // Instant 0ms path when this network IP is already known to be bot-gated by YouTube
+                    if (youtubeResolver.isBotBlocked()) {
+                        val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(channel.sources)
+                        if (nonYtBackupIdx != null) {
+                            listener.onOsdNotice("YouTube 受限，已直切备用源")
+                            startSourceInternal(nonYtBackupIdx)
+                            return
+                        }
+                        if (tryStartDirectHlsFallback(channel, sourceIndex, source.url, sessionId)) {
+                            return
+                        }
+                        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
+                        listener.onLoadingChanged(false)
+                        listener.onPlaybackError(channel, "YouTube 受网络限制，请切换直连源或在原始网页登录")
+                        return
+                    }
                     listener.onOsdNotice("正在解析 YouTube 直播流…")
                     youtubeResolveJob = scope.launch {
                         val resolved = youtubeResolver.resolve(source.url)
@@ -324,6 +339,15 @@ class DualEngineManager(
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
                             if (resolved == null) {
+                                val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(activeCh.sources)
+                                if (youtubeResolver.isBotBlocked() && nonYtBackupIdx != null) {
+                                    listener.onOsdNotice("YouTube 受限，已直切备用源")
+                                    startSourceInternal(nonYtBackupIdx)
+                                    return@runOnMainImmediate
+                                }
+                                if (tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)) {
+                                    return@runOnMainImmediate
+                                }
                                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
                                 webController.load(
                                     sessionId = sessionId,
@@ -368,6 +392,12 @@ class DualEngineManager(
                                 if (youtubeResolver.isBotBlocked() &&
                                     tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)
                                 ) {
+                                    return@runOnMainImmediate
+                                }
+                                if (youtubeResolver.isBotBlocked()) {
+                                    silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
+                                    listener.onLoadingChanged(false)
+                                    listener.onPlaybackError(activeCh, "YouTube 受网络限制，请切换直连源或在原始网页登录")
                                     return@runOnMainImmediate
                                 }
                                 // Load first-party watch page directly to avoid Error 150/152/153 embed blocks in WebView
@@ -521,8 +551,8 @@ class DualEngineManager(
         }
 
         val currentUrl = channel.sources.getOrNull(currentSourceIndex)?.url.orEmpty()
-        val isYtAuthFail = reason.contains("需验证登录") || reason.contains("bot", ignoreCase = true)
-        if (isYtAuthFail && currentEngineType == EngineType.WEB &&
+        val isYtFastFallback = reason.contains("需验证登录") || reason.contains("bot", ignoreCase = true) || reason.contains("超时")
+        if (isYtFastFallback && currentEngineType == EngineType.WEB &&
             activeTakeoverSniffedUrl == null &&
             tryStartDirectHlsFallback(channel, currentSourceIndex, currentUrl, sessionCounter.incrementAndGet())
         ) {
@@ -793,7 +823,9 @@ class DualEngineManager(
             "@nhkworldjapan" to DirectHlsFallback("https://cdn.pishow.tv/ott/live/455/master.m3u8"),
             "@channelnewsasia" to DirectHlsFallback("https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8"),
             "@euronews" to DirectHlsFallback("https://jmp2.uk/plu-61de96114757070008d33cae.m3u8"),
-            "@tvbsnews01" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4005/playlist.m3u8"),
+            "@tvbsnews01" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4027/playlist.m3u8"),
+            "@ttv_news" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),
+            "@ttvlive" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),
             "@nickjr" to DirectHlsFallback("https://jmp2.uk/plu-5ca6748a37b88b269472dad9.m3u8"),
             "@cartoonnetwork" to DirectHlsFallback("https://cdn4.skygo.mn/live/disk1/Cartoon_Network/HLSv3-FTA/Cartoon_Network.m3u8"),
             "@nickelodeon" to DirectHlsFallback("https://jmp2.uk/plu-5ca673e0d0bd6c2689c94ce3.m3u8"),

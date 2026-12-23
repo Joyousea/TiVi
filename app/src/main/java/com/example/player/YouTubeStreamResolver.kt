@@ -108,7 +108,11 @@ class YouTubeStreamResolver(
             val source = body.source()
             source.request(MAX_HTML_BYTES)
             val byteCount = minOf(source.buffer.size, MAX_HTML_BYTES)
-            source.buffer.readUtf8(byteCount)
+            val html = source.buffer.readUtf8(byteCount)
+            if (isBotBlockedText(html)) {
+                botBlockedUntilMs = System.currentTimeMillis() + BOT_COOLDOWN_MS
+            }
+            html
         }
     }.getOrNull()
 
@@ -146,15 +150,20 @@ class YouTubeStreamResolver(
             .build()
 
         httpClient.newCall(request).execute().use { response ->
+            if (response.code == 403 || response.code == 429) return@use (null to true)
             if (!response.isSuccessful) return@use (null to false)
             val text = response.body?.string().orEmpty()
             if (text.isBlank()) return@use (null to false)
             val hls = extractHlsManifestFromInnerTubeJson(text)
-            val botBlocked = text.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-                text.contains("confirm you", ignoreCase = true)
-            hls to botBlocked
+            hls to isBotBlockedText(text)
         }
     }.getOrDefault(null to false)
+
+    private fun isBotBlockedText(text: String): Boolean {
+        return text.contains("\"LOGIN_REQUIRED\"", ignoreCase = true) ||
+            text.contains("LOGIN_REQUIRED", ignoreCase = true) ||
+            text.contains("confirm you", ignoreCase = true)
+    }
 
     private data class InnerTubeClientSpec(
         val clientName: String,

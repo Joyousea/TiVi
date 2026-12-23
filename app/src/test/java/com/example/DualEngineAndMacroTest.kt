@@ -489,8 +489,12 @@ class DualEngineAndMacroTest {
             DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@PeppaPigOfficial/live")?.url
         )
         assertEquals(
-            "http://38.64.72.148/hls/modn/list/4005/playlist.m3u8",
+            "http://38.64.72.148/hls/modn/list/4027/playlist.m3u8",
             DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@TVBSNEWS01/live")?.url
+        )
+        assertEquals(
+            "http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8",
+            DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@TTV_NEWS/live")?.url
         )
         org.junit.Assert.assertNull(
             DualEngineManager.findDirectHlsFallback("https://example.com/@channelnewsasia/live")
