@@ -451,9 +451,19 @@ class RepositoryTest {
         assertNotNull(kids.firstOrNull { it.name == "Nick Jr. 幼儿频道（YT）" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "Cartoon Network（YT）" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "Nickelodeon（YT）" && it.sources.first().engine == EngineType.WEB })
-        assertNotNull(kids.firstOrNull { it.name == "PBS Kids" && it.sources.first().engine == EngineType.EXO && it.sources.size >= 2 })
+        assertNotNull(kids.firstOrNull { it.name == "PBS Kids" && it.sources.first().engine == EngineType.EXO && it.sources.size >= 3 })
         assertNotNull(kids.firstOrNull { it.name == "东森幼幼 YOYO TV" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "宝宝巴士 BabyBus" && it.sources.first().engine == EngineType.WEB })
+
+        assertNotNull(news.firstOrNull { it.name == "TVB 无线新闻（直连）" && it.sources.first().engine == EngineType.EXO && it.sources.size >= 2 })
+        val intl = channels.filter { it.group == Repository.GROUP_INTERNATIONAL }
+        assertNotNull(intl.firstOrNull { it.name == "Discovery 探索频道" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "国家地理 National Geographic" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "动物星球 Animal Planet" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "BBC Earth" && it.sources.size >= 4 && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "BBC Lifestyle 家居园艺" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "BBC Lifestyle 美食生活" && it.sources.all { s -> s.engine == EngineType.EXO } })
+        assertNotNull(intl.firstOrNull { it.name == "History Channel 历史频道" && it.sources.size >= 3 && it.sources.all { s -> s.engine == EngineType.EXO } })
 
         val knownDeadUrls = listOf(
             "live-hls-web-aje.getaj.net/AJE/index.m3u8",
@@ -490,6 +500,48 @@ class RepositoryTest {
             assertTrue("Script for $url missing stall failover", code.contains("onPlaybackStalled"))
             assertTrue("Script for $url missing currentVideoEndpoint parser", code.contains("currentVideoEndpoint"))
             assertTrue("Script for $url missing embed-disabled error detection", code.contains("error 153"))
+        }
+    }
+
+    @Test
+    fun `syncSubscriptions merges latest remote playlist without wiping built-in default m3u channels`() = runBlocking(Dispatchers.IO) {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val payload = """
+            #EXTM3U
+            #EXTINF:-1 group-title="国际频道",Remote Fresh Test
+            https://example.com/fresh.m3u8
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        server.createContext("/live.m3u") { ex ->
+            ex.sendResponseHeaders(200, payload.size.toLong())
+            ex.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val repo = Repository.getInstance(context)
+            repo.resetToDefaults()
+
+            val res = repo.syncSubscriptions(listOf("http://127.0.0.1:$port/live.m3u"))
+            assertTrue("Expected sync success, got: ${res.errorMessage}", res.success)
+
+            val channels = repo.getChannelsSnapshot()
+            assertTrue(channels.any { it.name == "Remote Fresh Test" })
+            assertTrue(channels.any { it.name == "Discovery 探索频道" })
+            assertTrue(channels.any { it.name == "国家地理 National Geographic" })
+            assertTrue(channels.any { it.name == "动物星球 Animal Planet" })
+            assertTrue(channels.any { it.name == "BBC Earth" })
+            assertTrue(channels.any { it.name == "BBC Lifestyle 家居园艺" })
+            assertTrue(channels.any { it.name == "History Channel 历史频道" })
+            assertTrue(channels.any { it.name == "TVB 无线新闻（直连）" })
+            assertTrue(channels.any { it.name == "PBS Kids" && it.sources.size >= 3 })
+            assertTrue(channels.any { it.name == "RTHK 31（高清直连）" })
+            assertTrue(channels.any { it.name == "河北4K" })
+            assertEquals(80, channels.count { it.group == Repository.OFFICIAL_WEB_GROUP })
+            assertEquals(channels.map { it.name }.distinct().size, channels.size)
+            assertTrue(channels.all { ch -> ch.sources.map { it.engine }.distinct().size == 1 })
+        } finally {
+            server.stop(0)
         }
     }
 }

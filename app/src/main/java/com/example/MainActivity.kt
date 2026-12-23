@@ -71,7 +71,8 @@ class MainActivity : AppCompatActivity() {
     private var previewChannelIndex = 0
     private var isSwitchPending = false
     private var hasRestoredInitialChannel = false
-    private var hasTriggeredStartupSync = false
+    private var lastEntrySyncAttemptMs = 0L
+    private var isEntrySyncRunning = false
     private var localWebServer: LocalWebServer? = null
     private var isImportInProgress = false
     private var currentRatioLabel = "画面比例"
@@ -210,6 +211,9 @@ class MainActivity : AppCompatActivity() {
         enableImmersiveMode()
         if (hasRestoredInitialChannel && allChannels.isNotEmpty() && dualEngine.getCurrentChannel() == null) {
             playChannelAtIndex(currentChannelIndex)
+        }
+        if (hasRestoredInitialChannel && !isCurrentlyInPip()) {
+            triggerAutoSyncOnEntry(force = false)
         }
     }
 
@@ -867,18 +871,36 @@ class MainActivity : AppCompatActivity() {
                         hasRestoredInitialChannel = true
                         val lastId = repository.getConfigSnapshot().lastChannelId
                         playChannelAtIndex(channels.indexOfFirst { it.id == lastId }.takeIf { it >= 0 } ?: 0)
-                        if (!hasTriggeredStartupSync) {
-                            hasTriggeredStartupSync = true
-                            lifecycleScope.launch(Dispatchers.IO) {
-                                runCatching { repository.syncSubscriptions() }
-                                runCatching { repository.syncEpg() }
-                            }
-                        }
+                        triggerAutoSyncOnEntry(force = true)
                     } else if (channels.isNotEmpty()) {
                         val activeId = dualEngine.getCurrentChannel()?.id.orEmpty()
                         channels.indexOfFirst { it.id == activeId }.takeIf { it >= 0 }?.let { currentChannelIndex = it }
                     }
                 }
+            }
+        }
+    }
+
+    private fun triggerAutoSyncOnEntry(force: Boolean) {
+        val now = System.currentTimeMillis()
+        if (isEntrySyncRunning) return
+        if (!force && now - lastEntrySyncAttemptMs < ENTRY_SYNC_DEBOUNCE_MS) return
+        isEntrySyncRunning = true
+        lastEntrySyncAttemptMs = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val res = runCatching { repository.syncSubscriptions() }.getOrNull()
+                runCatching { repository.syncEpg() }
+                mainHandler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    if (res != null && res.success) {
+                        val msg = "订阅源已自动更新：${res.totalChannelCount} 频道"
+                        if (isManageDialogVisible()) binding.tvManageHint.text = msg
+                        if (!isCurrentlyInPip()) showToast(msg)
+                    }
+                }
+            } finally {
+                isEntrySyncRunning = false
             }
         }
     }
@@ -1312,6 +1334,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         private const val GROUP_FAVORITES = "⭐ 我的收藏"
         private const val AUTO_SYNC_CHECK_INTERVAL_MS = 30 * 60_000L
+        private const val ENTRY_SYNC_DEBOUNCE_MS = 30_000L
         private const val MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024
         private const val MAX_PREVIEW_CHARS = 50_000
     }

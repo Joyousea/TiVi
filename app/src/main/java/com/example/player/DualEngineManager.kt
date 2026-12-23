@@ -783,6 +783,7 @@ class DualEngineManager(
             "@nhkworldjapan" to DirectHlsFallback("https://cdn.pishow.tv/ott/live/455/master.m3u8"),
             "@channelnewsasia" to DirectHlsFallback("https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8"),
             "@euronews" to DirectHlsFallback("https://jmp2.uk/plu-61de96114757070008d33cae.m3u8"),
+            "@tvbnewsofficial" to DirectHlsFallback("https://h5cdn3.kylintv.tv/live/tvbnews_iphone.m3u8"),
             "@tvbsnews01" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4027/playlist.m3u8"),
             "@ttv_news" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),
             "@ttvlive" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),

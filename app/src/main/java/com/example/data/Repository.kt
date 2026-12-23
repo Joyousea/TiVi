@@ -21,6 +21,7 @@ import java.text.SimpleDateFormat
 import java.util.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.*
@@ -31,6 +32,7 @@ class Repository private constructor(private val appContext: Context) {
     private val gson: Gson = GsonBuilder().setPrettyPrinting().create()
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var probeJob: Job? = null
+    private val syncInFlight = AtomicBoolean(false)
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(SUB_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
@@ -419,40 +421,54 @@ class Repository private constructor(private val appContext: Context) {
 
     suspend fun syncSubscriptions(overrideUrls: List<String>? = null): SyncResult {
         ensureInitialized()
-        val urls = mutex.withLock { (overrideUrls ?: configCache.subscriptions).map { it.trim() }.filter { it.isNotBlank() }.distinct() }
-        if (urls.isEmpty()) return SyncResult(false, 0, 0, mutex.withLock { channelsCache.size }, "未配置订阅链接")
-
-        val preferredMirror = AtomicReference<String?>(null)
-        val fetchResults = withContext(Dispatchers.IO) { supervisorScope { urls.map { u -> async { runCatching { fetchSubscriptionWithMirrorFallback(u, preferredMirror) } } }.awaitAll() } }
-        val payloads = mutableListOf<Pair<String, String>>(); var lastError: String? = null
-        fetchResults.forEach { r -> r.onSuccess { payloads.add(it) }.onFailure { lastError = it.message ?: "订阅拉取失败" } }
-        if (payloads.isEmpty()) return SyncResult(false, 0, 0, mutex.withLock { channelsCache.size }, lastError ?: "所有订阅同步失败")
-
-        val aggregatedSub = parseMultipleM3uWithOrigins(payloads, SourceType.SUBSCRIPTION)
-        if (aggregatedSub.isEmpty()) return SyncResult(false, payloads.size, 0, mutex.withLock { channelsCache.size }, "未解析到有效频道条目")
-
-        val (result, snapshotForProbe) = mutex.withLock {
-            val savedHeaders = HashMap<String, Pair<String, String>>()
-            val preferredFirstUrl = HashMap<String, String>()
-            channelsCache.filter { it.sourceType == SourceType.SUBSCRIPTION }.forEach { ch ->
-                val key = normalizeChannelMatchKey(ch.name)
-                ch.sources.firstOrNull()?.url?.trim()?.takeIf { it.isNotBlank() }?.let { preferredFirstUrl[key] = it }
-                ch.sources.forEach { s -> if (s.userAgent.isNotBlank() || s.referer.isNotBlank()) savedHeaders["$key|${s.url.trim()}"] = s.userAgent to s.referer }
-            }
-            val updatedSub = aggregatedSub.map { ch ->
-                val key = normalizeChannelMatchKey(ch.name)
-                val deduped = deduplicateSourcesByUrl(ch.sources.map { s -> savedHeaders["$key|${s.url.trim()}"]?.let { s.copy(userAgent = it.first.ifBlank { s.userAgent }, referer = it.second.ifBlank { s.referer }) } ?: s })
-                preferredFirstUrl[key]?.let { best -> val i = deduped.indexOfFirst { it.url.trim() == best }; if (i > 0) deduped.add(0, deduped.removeAt(i)) }
-                ch.copy(sources = deduped)
-            }
-            val custom = channelsCache.filter { it.sourceType == SourceType.CUSTOM }.map { it.deepCopy() }
-            channelsCache.clear(); channelsCache.addAll(sortChannelsByGroupPriority(updatedSub + custom)); commitChannelsLocked()
-            configCache = configCache.copy(lastSyncTimestampMs = System.currentTimeMillis())
-            withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
-            SyncResult(true, payloads.size, updatedSub.size, channelsCache.size, lastError) to snapshotChannelsLocked()
+        if (!syncInFlight.compareAndSet(false, true)) {
+            return SyncResult(false, 0, 0, mutex.withLock { channelsCache.size }, "订阅正在同步中")
         }
-        scheduleBackgroundProbe(snapshotForProbe)
-        return result
+        try {
+            val urls = mutex.withLock { (overrideUrls ?: configCache.subscriptions).map { it.trim() }.filter { it.isNotBlank() }.distinct() }
+            if (urls.isEmpty()) return SyncResult(false, 0, 0, mutex.withLock { channelsCache.size }, "未配置订阅链接")
+
+            val preferredMirror = AtomicReference<String?>(null)
+            val fetchResults = withContext(Dispatchers.IO) { supervisorScope { urls.map { u -> async { runCatching { fetchSubscriptionWithMirrorFallback(u, preferredMirror) } } }.awaitAll() } }
+            val payloads = mutableListOf<Pair<String, String>>(); var lastError: String? = null
+            fetchResults.forEach { r -> r.onSuccess { payloads.add(it) }.onFailure { lastError = it.message ?: "订阅拉取失败" } }
+            if (payloads.isEmpty()) return SyncResult(false, 0, 0, mutex.withLock { channelsCache.size }, lastError ?: "所有订阅同步失败")
+
+            val aggregatedSub = parseMultipleM3uWithOrigins(payloads, SourceType.SUBSCRIPTION)
+            if (aggregatedSub.isEmpty()) return SyncResult(false, payloads.size, 0, mutex.withLock { channelsCache.size }, "未解析到有效频道条目")
+
+            val (result, snapshotForProbe) = mutex.withLock {
+                val savedHeaders = HashMap<String, Pair<String, String>>()
+                val preferredFirstUrl = HashMap<String, String>()
+                channelsCache.filter { it.sourceType == SourceType.SUBSCRIPTION }.forEach { ch ->
+                    val key = normalizeChannelMatchKey(ch.name)
+                    ch.sources.firstOrNull()?.url?.trim()?.takeIf { it.isNotBlank() }?.let { preferredFirstUrl[key] = it }
+                    ch.sources.forEach { s -> if (s.userAgent.isNotBlank() || s.referer.isNotBlank()) savedHeaders["$key|${s.url.trim()}"] = s.userAgent to s.referer }
+                }
+                val updatedSub = aggregatedSub.map { ch ->
+                    val key = normalizeChannelMatchKey(ch.name)
+                    val deduped = deduplicateSourcesByUrl(ch.sources.map { s -> savedHeaders["$key|${s.url.trim()}"]?.let { s.copy(userAgent = it.first.ifBlank { s.userAgent }, referer = it.second.ifBlank { s.referer }) } ?: s })
+                    preferredFirstUrl[key]?.let { best -> val i = deduped.indexOfFirst { it.url.trim() == best }; if (i > 0) deduped.add(0, deduped.removeAt(i)) }
+                    ch.copy(sources = deduped)
+                }
+                val custom = channelsCache.filter { it.sourceType == SourceType.CUSTOM }.map { it.deepCopy() }
+                channelsCache.clear()
+                channelsCache.addAll(updatedSub + custom)
+                mergeMissingBuiltinDefaultM3uChannelsLocked()
+                pruneDeadNewsKidsSourcesLocked()
+                val sorted = sortChannelsByGroupPriority(channelsCache)
+                channelsCache.clear()
+                channelsCache.addAll(sorted)
+                commitChannelsLocked()
+                configCache = configCache.copy(lastSyncTimestampMs = System.currentTimeMillis())
+                withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
+                SyncResult(true, payloads.size, updatedSub.size, channelsCache.size, lastError) to snapshotChannelsLocked()
+            }
+            scheduleBackgroundProbe(snapshotForProbe)
+            return result
+        } finally {
+            syncInFlight.set(false)
+        }
     }
 
     private fun scheduleBackgroundProbe(snapshot: List<Channel>) {
@@ -789,7 +805,7 @@ class Repository private constructor(private val appContext: Context) {
         if (channelsCache.none { it.sourceType == SourceType.SUBSCRIPTION }) return false
         val builtinGroups = runCatching {
             parseM3u(appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, SourceType.SUBSCRIPTION)
-                .filter { it.group == GROUP_HK_TW || it.group == GROUP_TAIWAN || it.group == GROUP_NEWS || it.group == GROUP_KIDS }
+                .filter { it.group == GROUP_HK_TW || it.group == GROUP_TAIWAN || it.group == GROUP_INTERNATIONAL || it.group == GROUP_LOCAL || it.group == GROUP_NEWS || it.group == GROUP_KIDS }
         }.getOrDefault(emptyList())
         if (builtinGroups.isEmpty()) return false
         var changed = false
