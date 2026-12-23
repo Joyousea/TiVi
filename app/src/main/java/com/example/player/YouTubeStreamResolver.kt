@@ -39,7 +39,8 @@ class YouTubeStreamResolver(
         val hlsManifestUrl: String?,
         val embedUrl: String,
         val watchUrl: String,
-        val isLive: Boolean
+        val isLive: Boolean,
+        val hlsUserAgent: String? = null
     )
 
     private data class CacheEntry(
@@ -48,9 +49,10 @@ class YouTubeStreamResolver(
     )
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
-    @Volatile private var botBlockedUntilMs: Long = 0L
+    // Cooldown ONLY skips redundant InnerTube API probes — NEVER blocks real WebView playback.
+    @Volatile private var innerTubeCooldownUntilMs: Long = 0L
 
-    fun isBotBlocked(): Boolean = System.currentTimeMillis() < botBlockedUntilMs
+    fun isInnerTubeCoolingDown(): Boolean = System.currentTimeMillis() < innerTubeCooldownUntilMs
 
     suspend fun resolve(rawUrl: String): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
@@ -66,13 +68,14 @@ class YouTubeStreamResolver(
             ParsedVideo(directId, isLive = false, source = "direct")
         } ?: resolveChannelVideo(trimmed) ?: return@withContext null
 
-        val hlsUrl = tryFetchInnerTubeHlsManifest(parsed.videoId)
+        val (hlsUrl, hlsUa) = tryFetchInnerTubeHlsManifest(parsed.videoId)
         val result = ResolvedYouTube(
             videoId = parsed.videoId,
             hlsManifestUrl = hlsUrl,
             embedUrl = buildEmbedUrl(parsed.videoId),
             watchUrl = buildWatchUrl(parsed.videoId),
-            isLive = parsed.isLive
+            isLive = parsed.isLive,
+            hlsUserAgent = hlsUa
         )
         val ttl = if (hlsUrl != null) CACHE_HLS_TTL_MS else CACHE_EMBED_TTL_MS
         cache[trimmed] = CacheEntry(result, now + ttl)
@@ -108,30 +111,32 @@ class YouTubeStreamResolver(
             val source = body.source()
             source.request(MAX_HTML_BYTES)
             val byteCount = minOf(source.buffer.size, MAX_HTML_BYTES)
-            val html = source.buffer.readUtf8(byteCount)
-            if (isBotBlockedText(html)) {
-                botBlockedUntilMs = System.currentTimeMillis() + BOT_COOLDOWN_MS
-            }
-            html
+            source.buffer.readUtf8(byteCount)
         }
     }.getOrNull()
 
-    private fun tryFetchInnerTubeHlsManifest(videoId: String): String? {
-        if (System.currentTimeMillis() < botBlockedUntilMs) return null
-        val client = INNERTUBE_CLIENTS.first()
-        val (hls, botBlocked) = requestInnerTubePlayer(videoId, client)
-        if (botBlocked) {
-            botBlockedUntilMs = System.currentTimeMillis() + BOT_COOLDOWN_MS
+    private fun tryFetchInnerTubeHlsManifest(videoId: String): Pair<String?, String?> {
+        if (System.currentTimeMillis() < innerTubeCooldownUntilMs) return null to null
+        var anyBlocked = false
+        for (client in INNERTUBE_CLIENTS) {
+            val (hls, blocked) = requestInnerTubePlayer(videoId, client)
+            if (!hls.isNullOrBlank()) {
+                return hls to client.userAgent
+            }
+            if (blocked) anyBlocked = true
         }
-        return hls
+        if (anyBlocked) {
+            innerTubeCooldownUntilMs = System.currentTimeMillis() + INNERTUBE_COOLDOWN_MS
+        }
+        return null to null
     }
 
     private fun requestInnerTubePlayer(videoId: String, spec: InnerTubeClientSpec): Pair<String?, Boolean> = runCatching {
         val clientJson = JSONObject().apply {
             put("clientName", spec.clientName)
             put("clientVersion", spec.clientVersion)
-            put("hl", "en")
-            put("gl", "US")
+            put("hl", "zh-TW")
+            put("gl", "TW")
             spec.extraFields.forEach { (k, v) -> put(k, v) }
         }
         val payload = JSONObject().apply {
@@ -155,15 +160,13 @@ class YouTubeStreamResolver(
             val text = response.body?.string().orEmpty()
             if (text.isBlank()) return@use (null to false)
             val hls = extractHlsManifestFromInnerTubeJson(text)
-            hls to isBotBlockedText(text)
+            val blocked = runCatching {
+                val status = JSONObject(text).optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                status.equals("LOGIN_REQUIRED", ignoreCase = true)
+            }.getOrDefault(false)
+            hls to blocked
         }
     }.getOrDefault(null to false)
-
-    private fun isBotBlockedText(text: String): Boolean {
-        return text.contains("\"LOGIN_REQUIRED\"", ignoreCase = true) ||
-            text.contains("LOGIN_REQUIRED", ignoreCase = true) ||
-            text.contains("confirm you", ignoreCase = true)
-    }
 
     private data class InnerTubeClientSpec(
         val clientName: String,
@@ -178,7 +181,7 @@ class YouTubeStreamResolver(
         private const val MAX_HTML_BYTES = 2L * 1024L * 1024L
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_EMBED_TTL_MS = 15L * 60L * 1000L
-        private const val BOT_COOLDOWN_MS = 10L * 60L * 1000L
+        private const val INNERTUBE_COOLDOWN_MS = 10L * 60L * 1000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val VIDEO_ID_REGEX = Regex("""^[a-zA-Z0-9_-]{11}$""")
@@ -207,6 +210,18 @@ class YouTubeStreamResolver(
                     "osName" to "iPhone",
                     "osVersion" to "18.3.2.22D82"
                 )
+            ),
+            InnerTubeClientSpec(
+                clientName = "ANDROID_VR",
+                clientVersion = "1.62.27",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                extraFields = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "osName" to "Android",
+                    "osVersion" to "12L",
+                    "androidSdkVersion" to 32
+                )
             )
         )
 
@@ -219,9 +234,9 @@ class YouTubeStreamResolver(
                 .dispatcher(dispatcher)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
-                .connectTimeout(3, TimeUnit.SECONDS)
-                .readTimeout(4, TimeUnit.SECONDS)
-                .writeTimeout(3, TimeUnit.SECONDS)
+                .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                .readTimeout(3500, TimeUnit.MILLISECONDS)
+                .writeTimeout(2500, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()

@@ -316,22 +316,6 @@ class DualEngineManager(
                     !webController.isRawMode &&
                     !skipSniffCache
                 ) {
-                    // Instant 0ms path when this network IP is already known to be bot-gated by YouTube
-                    if (youtubeResolver.isBotBlocked()) {
-                        val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(channel.sources)
-                        if (nonYtBackupIdx != null) {
-                            listener.onOsdNotice("YouTube 受限，已直切备用源")
-                            startSourceInternal(nonYtBackupIdx)
-                            return
-                        }
-                        if (tryStartDirectHlsFallback(channel, sourceIndex, source.url, sessionId)) {
-                            return
-                        }
-                        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
-                        listener.onLoadingChanged(false)
-                        listener.onPlaybackError(channel, "YouTube 受网络限制，请切换直连源或在原始网页登录")
-                        return
-                    }
                     listener.onOsdNotice("正在解析 YouTube 直播流…")
                     youtubeResolveJob = scope.launch {
                         val resolved = youtubeResolver.resolve(source.url)
@@ -339,15 +323,6 @@ class DualEngineManager(
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
                             if (resolved == null) {
-                                val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(activeCh.sources)
-                                if (youtubeResolver.isBotBlocked() && nonYtBackupIdx != null) {
-                                    listener.onOsdNotice("YouTube 受限，已直切备用源")
-                                    startSourceInternal(nonYtBackupIdx)
-                                    return@runOnMainImmediate
-                                }
-                                if (tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)) {
-                                    return@runOnMainImmediate
-                                }
                                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
                                 webController.load(
                                     sessionId = sessionId,
@@ -358,11 +333,13 @@ class DualEngineManager(
                                 return@runOnMainImmediate
                             }
                             if (!resolved.hlsManifestUrl.isNullOrBlank()) {
+                                val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
+                                    ?: ExoPlayerController.DEFAULT_BROWSER_UA
                                 activeTakeoverWebSourceIndex = sourceIndex
                                 activeTakeoverWebUrl = source.url
                                 activeTakeoverSniffedUrl = resolved.hlsManifestUrl
                                 activeTakeoverHeaders = mapOf(
-                                    "User-Agent" to ExoPlayerController.DEFAULT_BROWSER_UA,
+                                    "User-Agent" to clientUa,
                                     "Referer" to "https://www.youtube.com/"
                                 )
                                 currentEngineType = EngineType.EXO
@@ -376,31 +353,14 @@ class DualEngineManager(
                                     source = StreamSource(
                                         url = resolved.hlsManifestUrl,
                                         engine = EngineType.EXO,
-                                        userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
+                                        userAgent = clientUa,
                                         referer = "https://www.youtube.com/",
                                         label = source.label
                                     ),
                                     extraHeaders = activeTakeoverHeaders
                                 )
                             } else {
-                                val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(activeCh.sources)
-                                if (youtubeResolver.isBotBlocked() && nonYtBackupIdx != null) {
-                                    listener.onOsdNotice("YouTube 受限，已直切备用源")
-                                    startSourceInternal(nonYtBackupIdx)
-                                    return@runOnMainImmediate
-                                }
-                                if (youtubeResolver.isBotBlocked() &&
-                                    tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)
-                                ) {
-                                    return@runOnMainImmediate
-                                }
-                                if (youtubeResolver.isBotBlocked()) {
-                                    silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
-                                    listener.onLoadingChanged(false)
-                                    listener.onPlaybackError(activeCh, "YouTube 受网络限制，请切换直连源或在原始网页登录")
-                                    return@runOnMainImmediate
-                                }
-                                // Load first-party watch page directly to avoid Error 150/152/153 embed blocks in WebView
+                                // Load first-party watch page directly in WebView so real devices play cleanly without embed Error 150/152/153
                                 pendingYoutubeWatchFallback = null
                                 webController.load(
                                     sessionId = sessionId,

@@ -379,6 +379,7 @@ class WebViewController(
         if (isRawMode == enabled) return
         isRawMode = enabled
         runOnMainImmediate {
+            if (!enabled) runCatching { CookieManager.getInstance().flush() }
             webView.alpha = 1f
             updateWebViewFocusability()
             if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) webView.reload()
@@ -573,13 +574,18 @@ class WebViewController(
 
     private fun schedulePageTimeout(sessionId: Long, generation: Long) {
         cancelPageTimeout()
+        val timeoutMs = if (YouTubeStreamResolver.isYouTubeUrl(currentUrl)) {
+            YOUTUBE_PAGE_LOAD_TIMEOUT_MS
+        } else {
+            PAGE_LOAD_TIMEOUT_MS
+        }
         val runnable = Runnable {
             if (sessionId == activeSessionId && generation == loadGeneration.get() && !firstFrameNotifiedForSession && !isRawMode) {
                 callbacks.onStreamError(sessionId, "网页视频加载超时")
             }
         }
         pageTimeoutRunnable = runnable
-        mainHandler.postDelayed(runnable, PAGE_LOAD_TIMEOUT_MS)
+        mainHandler.postDelayed(runnable, timeoutMs)
     }
 
     private fun cancelPageTimeout() {
@@ -655,6 +661,7 @@ class WebViewController(
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 15_000L
+        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 22_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
