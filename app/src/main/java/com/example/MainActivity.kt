@@ -14,11 +14,13 @@ import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Rational
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
@@ -53,6 +55,8 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
@@ -88,12 +92,35 @@ class MainActivity : AppCompatActivity() {
     private val numericBuffer = StringBuilder()
     private var lastLeftTapMs = 0L
     private var lastBackTapMs = 0L
+    private var lastFullscreenTapMs = 0L
     private var touchDownX = 0f
     private var touchDownY = 0f
     private var touchMoved = false
-    private var touchStartedInQuickBar = false
+    private var touchStartedInHud = false
     private var longPressTriggered = false
+    private var currentSearchQuery = ""
+    private var isDrawerClosing = false
+    private var isManageClosing = false
+    private var isImportClosing = false
+    private val appleEaseOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val appleEaseIn = PathInterpolator(0.4f, 0f, 1f, 1f)
+    private val clockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+
+    private val pendingSingleTapRunnable = Runnable {
+        if (!isDrawerVisible() && !isManageDialogVisible() && !isNativeImportVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
+            toggleHudVisibility()
+        }
+    }
+
+    private val clockTickRunnable = object : Runnable {
+        override fun run() {
+            if (binding.topRightQuickBar.visibility == View.VISIBLE || binding.osdContainer.visibility == View.VISIBLE) {
+                binding.tvOsdClock.text = clockFormat.format(Date())
+                mainHandler.postDelayed(this, 30_000L)
+            }
+        }
+    }
 
     private val channelSwitchRunnable = Runnable {
         isSwitchPending = false
@@ -101,29 +128,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val hideOsdRunnable = Runnable {
-        binding.osdContainer.animate().alpha(0f).setDuration(250L).withEndAction {
-            binding.osdContainer.visibility = View.GONE
-            binding.tvOsdCurrentProgram.visibility = View.GONE
-            binding.pbOsdProgramProgress.visibility = View.GONE
-            binding.tvOsdNextProgram.visibility = View.GONE
-            binding.tvOsdNotice.visibility = View.GONE
-        }.start()
-        binding.topRightQuickBar.animate().alpha(0f).setDuration(250L).withEndAction {
-            binding.topRightQuickBar.visibility = View.GONE
-        }.start()
+        val offsetY = dpToPx(12f)
+        binding.osdContainer.animate().cancel()
+        binding.osdContainer.animate()
+            .alpha(0f)
+            .translationY(offsetY)
+            .setDuration(220L)
+            .setInterpolator(appleEaseIn)
+            .withEndAction {
+                binding.osdContainer.visibility = View.GONE
+                binding.osdContainer.translationY = 0f
+                binding.tvOsdCurrentProgram.visibility = View.GONE
+                binding.pbOsdProgramProgress.visibility = View.GONE
+                binding.tvOsdNextProgram.visibility = View.GONE
+                binding.tvOsdNotice.visibility = View.GONE
+            }.start()
+        binding.topRightQuickBar.animate().cancel()
+        binding.topRightQuickBar.animate()
+            .alpha(0f)
+            .translationY(-offsetY)
+            .setDuration(220L)
+            .setInterpolator(appleEaseIn)
+            .withEndAction {
+                binding.topRightQuickBar.visibility = View.GONE
+                binding.topRightQuickBar.translationY = 0f
+            }.start()
     }
 
     private val numericCommitRunnable = Runnable {
         val number = numericBuffer.toString().toIntOrNull()
         numericBuffer.clear()
-        binding.numericJumpCard.visibility = View.GONE
-        if (number != null && number in 1..allChannels.size) playChannelAtIndex(number - 1)
-        else if (number != null) showToast("未找到台号 $number")
+        binding.numericJumpCard.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(140L).withEndAction {
+            binding.numericJumpCard.visibility = View.GONE
+            binding.numericJumpCard.alpha = 1f
+            binding.numericJumpCard.scaleX = 1f
+            binding.numericJumpCard.scaleY = 1f
+        }.start()
+        if (number != null && number in 1..allChannels.size) {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            playChannelAtIndex(number - 1)
+        } else if (number != null) showToast("未找到台号 $number")
     }
 
     private val longPressRunnable = Runnable {
         if (!touchMoved && !isDrawerVisible() && !isManageDialogVisible() && !isNativeImportVisible() && !dualEngine.webController.isRawMode && !isCurrentlyInPip()) {
             longPressTriggered = true
+            mainHandler.removeCallbacks(pendingSingleTapRunnable)
+            performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
             openManageDialog()
         }
     }
@@ -369,11 +420,11 @@ class MainActivity : AppCompatActivity() {
             return super.dispatchTouchEvent(ev)
         }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            touchStartedInQuickBar = isTouchInsideQuickBar(ev.rawX.toInt(), ev.rawY.toInt())
+            touchStartedInHud = isTouchInsideHudControls(ev.rawX.toInt(), ev.rawY.toInt())
         }
-        if (touchStartedInQuickBar) {
+        if (touchStartedInHud) {
             if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
-                touchStartedInQuickBar = false
+                touchStartedInHud = false
             }
             return super.dispatchTouchEvent(ev)
         }
@@ -384,7 +435,7 @@ class MainActivity : AppCompatActivity() {
                 touchMoved = false
                 longPressTriggered = false
                 mainHandler.removeCallbacks(longPressRunnable)
-                mainHandler.postDelayed(longPressRunnable, 600L)
+                mainHandler.postDelayed(longPressRunnable, 550L)
             }
             MotionEvent.ACTION_MOVE -> {
                 if (abs(ev.rawX - touchDownX) > touchSlop || abs(ev.rawY - touchDownY) > touchSlop) {
@@ -399,15 +450,35 @@ class MainActivity : AppCompatActivity() {
                 val dy = ev.rawY - touchDownY
                 val th = dpToPx(56f)
                 if (dx >= th && abs(dx) > abs(dy) * 1.2f) {
+                    mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                    performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
                     openDrawerAtCurrentChannel()
                     return true
                 }
+                if (dx <= -th && abs(dx) > abs(dy) * 1.2f) {
+                    mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                    performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                    switchToNextSource()
+                    return true
+                }
                 if (abs(dy) >= th && abs(dy) > abs(dx) * 1.2f) {
+                    mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                    performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
                     stepChannelImmediate(if (dy < 0) 1 else -1)
                     return true
                 }
                 if (!touchMoved) {
-                    openDrawerAtCurrentChannel()
+                    val now = System.currentTimeMillis()
+                    if (now - lastFullscreenTapMs <= 260L) {
+                        lastFullscreenTapMs = 0L
+                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                        performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+                        openDrawerAtCurrentChannel()
+                    } else {
+                        lastFullscreenTapMs = now
+                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                        mainHandler.postDelayed(pendingSingleTapRunnable, 230L)
+                    }
                     return true
                 }
             }
@@ -416,25 +487,39 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun isTouchInsideQuickBar(rawX: Int, rawY: Int): Boolean {
-        if (binding.topRightQuickBar.visibility != View.VISIBLE) return false
+    private fun isTouchInsideHudControls(rawX: Int, rawY: Int): Boolean {
         val rect = Rect()
-        return binding.topRightQuickBar.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+        if (binding.topRightQuickBar.visibility == View.VISIBLE &&
+            binding.topRightQuickBar.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+        ) return true
+        if (binding.osdContainer.visibility == View.VISIBLE &&
+            binding.osdContainer.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+        ) return true
+        return false
     }
 
     private fun setupDrawerRecyclerViews() {
-        groupAdapter = GroupAdapter { _, group -> populateChannelsForGroup(group.name) }
+        groupAdapter = GroupAdapter { _, group ->
+            if (currentSearchQuery.isNotEmpty()) {
+                currentSearchQuery = ""
+                binding.etChannelSearch.text?.clear()
+            }
+            populateChannelsForGroup(group.name)
+        }
         channelAdapter = ChannelAdapter(
             onChannelClicked = { item ->
+                performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
                 closeDrawer()
                 val idx = item.globalNumber - 1
                 if (idx in allChannels.indices) playChannelAtIndex(idx)
             },
             onItemLongClick = { item ->
                 val prevPos = channelAdapter.indexOfChannelId(item.channel.id).coerceAtLeast(0)
+                performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
                 lifecycleScope.launch {
                     val isFav = repository.toggleFavoriteChannel(item.channel.id)
                     showToast(if (isFav) "已加入 $GROUP_FAVORITES" else "已取消收藏")
+                    updateOsdFavoriteIcon()
                     refreshDrawerState(preserveChannelPos = prevPos)
                 }
             }
@@ -448,29 +533,87 @@ class MainActivity : AppCompatActivity() {
             adapter = channelAdapter
         }
         binding.btnDrawerManage.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             closeDrawer()
             openManageDialog()
+        }
+        binding.etChannelSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                val query = s?.toString()?.trim().orEmpty()
+                currentSearchQuery = query
+                binding.btnClearSearch.visibility = if (query.isNotEmpty()) View.VISIBLE else View.GONE
+                if (isDrawerVisible()) {
+                    if (query.isNotEmpty()) {
+                        populateChannelsForSearch(query)
+                    } else {
+                        val gName = groupEntries.getOrNull(groupAdapter.selectedPosition)?.name.orEmpty()
+                        populateChannelsForGroup(gName)
+                    }
+                }
+            }
+        })
+        binding.etChannelSearch.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                hideSoftKeyboard()
+                binding.rvChannels.requestFocus()
+                true
+            } else false
+        }
+        binding.btnClearSearch.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            binding.etChannelSearch.text?.clear()
         }
     }
 
     private fun setupQuickBarButtons() {
+        binding.btnQuickChannels.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            hideOsdImmediate()
+            openDrawerAtCurrentChannel()
+        }
         binding.btnQuickRatio.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             cycleResizeModeAndNotify()
             resetOsdTimeout()
         }
         binding.btnQuickDecoder.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             toggleDecoderModeAndNotify()
             resetOsdTimeout()
         }
         binding.btnQuickSource.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             switchToNextSource()
         }
         binding.btnQuickPip.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             enterPictureInPictureSafe()
         }
         binding.btnQuickManage.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             hideOsdImmediate()
             openManageDialog()
+        }
+        binding.btnOsdFavorite.setOnClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return@setOnClickListener
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            lifecycleScope.launch {
+                val isFav = repository.toggleFavoriteChannel(ch.id)
+                updateOsdFavoriteIcon(isFav)
+                binding.btnOsdFavorite.animate().cancel()
+                binding.btnOsdFavorite.scaleX = 0.78f
+                binding.btnOsdFavorite.scaleY = 0.78f
+                binding.btnOsdFavorite.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(240L)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f))
+                    .start()
+                showToast(if (isFav) "已收藏 ${ch.name}" else "已取消收藏 ${ch.name}")
+                resetOsdTimeout()
+            }
         }
     }
 
@@ -631,9 +774,18 @@ class MainActivity : AppCompatActivity() {
     private fun openNativeImportDialog() {
         if (isCurrentlyInPip()) return
         hideOsdImmediate()
-        if (isDrawerVisible()) closeDrawer()
+        if (isDrawerVisible()) closeDrawerImmediate()
+        isImportClosing = false
+        binding.nativeImportOverlay.animate().cancel()
+        binding.nativeImportCard.animate().cancel()
+        binding.nativeImportOverlay.alpha = 0f
         binding.nativeImportOverlay.visibility = View.VISIBLE
         binding.nativeImportOverlay.bringToFront()
+        binding.nativeImportCard.translationY = dpToPx(28f)
+        binding.nativeImportCard.scaleX = 0.96f
+        binding.nativeImportCard.scaleY = 0.96f
+        binding.nativeImportOverlay.animate().alpha(1f).setDuration(200L).setInterpolator(appleEaseOut).start()
+        binding.nativeImportCard.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(260L).setInterpolator(appleEaseOut).start()
         if (!isImportInProgress) {
             setImportBusy(false)
         }
@@ -647,7 +799,19 @@ class MainActivity : AppCompatActivity() {
         hideSoftKeyboard()
         binding.etImportInput.clearFocus()
         binding.etImportGroup.clearFocus()
-        binding.nativeImportOverlay.visibility = View.GONE
+        if (binding.nativeImportOverlay.visibility != View.VISIBLE || isImportClosing) return
+        isImportClosing = true
+        binding.nativeImportOverlay.animate().cancel()
+        binding.nativeImportCard.animate().cancel()
+        binding.nativeImportCard.animate().translationY(dpToPx(18f)).scaleX(0.97f).scaleY(0.97f).setDuration(170L).setInterpolator(appleEaseIn).start()
+        binding.nativeImportOverlay.animate().alpha(0f).setDuration(180L).setInterpolator(appleEaseIn).withEndAction {
+            isImportClosing = false
+            binding.nativeImportOverlay.visibility = View.GONE
+            binding.nativeImportOverlay.alpha = 1f
+            binding.nativeImportCard.translationY = 0f
+            binding.nativeImportCard.scaleX = 1f
+            binding.nativeImportCard.scaleY = 1f
+        }.start()
     }
 
     private fun handlePickedLocalFile(uri: Uri) {
@@ -965,12 +1129,30 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun hideAllOverlaysForPip() {
+        mainHandler.removeCallbacks(pendingSingleTapRunnable)
         hideOsdImmediate()
-        closeDrawer()
-        closeManageDialog()
-        closeNativeImportDialog()
+        closeDrawerImmediate()
+        isManageClosing = false
+        binding.manageDialogOverlay.animate().cancel()
+        binding.manageDialogCard.animate().cancel()
+        binding.manageDialogOverlay.visibility = View.GONE
+        binding.manageDialogOverlay.alpha = 1f
+        binding.manageDialogCard.alpha = 1f
+        binding.manageDialogCard.scaleX = 1f
+        binding.manageDialogCard.scaleY = 1f
+        stopLocalWebServer()
+        isImportClosing = false
+        hideSoftKeyboard()
+        binding.nativeImportOverlay.animate().cancel()
+        binding.nativeImportCard.animate().cancel()
+        binding.nativeImportOverlay.visibility = View.GONE
+        binding.nativeImportOverlay.alpha = 1f
+        binding.nativeImportCard.translationY = 0f
+        binding.nativeImportCard.scaleX = 1f
+        binding.nativeImportCard.scaleY = 1f
         numericBuffer.clear()
         mainHandler.removeCallbacks(numericCommitRunnable)
+        binding.numericJumpCard.animate().cancel()
         binding.numericJumpCard.visibility = View.GONE
         binding.rawModeBadge.visibility = View.GONE
         binding.overlayLoadingCurtain.animate().cancel()
@@ -986,7 +1168,24 @@ class MainActivity : AppCompatActivity() {
         val num = numericBuffer.toString().toIntOrNull()
         binding.topRightQuickBar.animate().cancel()
         binding.topRightQuickBar.visibility = View.GONE
-        binding.numericJumpCard.visibility = View.VISIBLE
+        binding.numericJumpCard.animate().cancel()
+        if (binding.numericJumpCard.visibility != View.VISIBLE) {
+            binding.numericJumpCard.alpha = 0f
+            binding.numericJumpCard.scaleX = 0.92f
+            binding.numericJumpCard.scaleY = 0.92f
+            binding.numericJumpCard.visibility = View.VISIBLE
+            binding.numericJumpCard.animate()
+                .alpha(1f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(180L)
+                .setInterpolator(appleEaseOut)
+                .start()
+        } else {
+            binding.numericJumpCard.alpha = 1f
+            binding.numericJumpCard.scaleX = 1f
+            binding.numericJumpCard.scaleY = 1f
+        }
         binding.tvNumericInput.text = numericBuffer.toString()
         binding.tvNumericPreview.text = if (num != null && num in 1..allChannels.size) allChannels[num - 1].name else "无此台号"
         mainHandler.removeCallbacks(numericCommitRunnable)
@@ -996,16 +1195,32 @@ class MainActivity : AppCompatActivity() {
     private fun openDrawerAtCurrentChannel() {
         if (isCurrentlyInPip()) return
         if (allChannels.isEmpty()) return showToast("频道列表为空")
+        hideOsdImmediate()
+        isDrawerClosing = false
         val cur = allChannels.getOrNull(currentChannelIndex) ?: allChannels.first()
         val favIds = repository.getFavoriteChannelIdsSnapshot()
         groupEntries = buildGroupEntries(allChannels, favIds)
         val gIdx = groupEntries.indexOfFirst { it.name == cur.group }.coerceAtLeast(0)
+        if (currentSearchQuery.isNotEmpty()) {
+            currentSearchQuery = ""
+            binding.etChannelSearch.text?.clear()
+        }
+        binding.tvDrawerSubtitle.text = "共 ${allChannels.size} 个频道 · 长按收藏"
         groupAdapter.submitList(groupEntries, gIdx)
         populateChannelsForGroup(groupEntries.getOrNull(gIdx)?.name.orEmpty(), favIds)
-        binding.drawerPanel.layoutParams.width = minOf(dpToPx(480f).toInt(), (resources.displayMetrics.widthPixels * 0.82f).toInt())
+        binding.drawerPanel.layoutParams.width = minOf(dpToPx(496f).toInt(), (resources.displayMetrics.widthPixels * 0.84f).toInt())
         binding.overlaySafeAreaContainer.bringToFront()
+        binding.drawerPanel.animate().cancel()
+        binding.drawerPanel.alpha = 0f
+        binding.drawerPanel.translationX = -dpToPx(32f)
         binding.drawerPanel.visibility = View.VISIBLE
         binding.drawerPanel.bringToFront()
+        binding.drawerPanel.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .setDuration(250L)
+            .setInterpolator(appleEaseOut)
+            .start()
         binding.rvGroups.scrollToPosition(gIdx)
         val cPos = channelAdapter.indexOfChannelId(cur.id).coerceAtLeast(0)
         binding.rvChannels.scrollToPosition(cPos)
@@ -1016,6 +1231,31 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeDrawer() {
+        hideSoftKeyboard()
+        binding.etChannelSearch.clearFocus()
+        if (binding.drawerPanel.visibility != View.VISIBLE || isDrawerClosing) return
+        isDrawerClosing = true
+        binding.drawerPanel.animate().cancel()
+        binding.drawerPanel.animate()
+            .alpha(0f)
+            .translationX(-dpToPx(24f))
+            .setDuration(180L)
+            .setInterpolator(appleEaseIn)
+            .withEndAction {
+                isDrawerClosing = false
+                binding.drawerPanel.visibility = View.GONE
+                binding.drawerPanel.alpha = 1f
+                binding.drawerPanel.translationX = 0f
+            }.start()
+    }
+
+    private fun closeDrawerImmediate() {
+        hideSoftKeyboard()
+        binding.etChannelSearch.clearFocus()
+        isDrawerClosing = false
+        binding.drawerPanel.animate().cancel()
+        binding.drawerPanel.alpha = 1f
+        binding.drawerPanel.translationX = 0f
         binding.drawerPanel.visibility = View.GONE
     }
 
@@ -1031,9 +1271,14 @@ class MainActivity : AppCompatActivity() {
         groupEntries = buildGroupEntries(allChannels, favIds)
         if (!isDrawerVisible()) return
 
+        binding.tvDrawerSubtitle.text = "共 ${allChannels.size} 个频道 · 长按收藏"
         val targetIdx = prevGroupName?.let { name -> groupEntries.indexOfFirst { it.name == name }.takeIf { it >= 0 } } ?: 0
         groupAdapter.submitList(groupEntries, targetIdx)
-        populateChannelsForGroup(groupEntries.getOrNull(targetIdx)?.name.orEmpty(), favIds)
+        if (currentSearchQuery.isNotEmpty()) {
+            populateChannelsForSearch(currentSearchQuery, favIds)
+        } else {
+            populateChannelsForGroup(groupEntries.getOrNull(targetIdx)?.name.orEmpty(), favIds)
+        }
 
         if (preserveChannelPos != null && channelAdapter.itemCount > 0) {
             val safePos = preserveChannelPos.coerceIn(0, channelAdapter.itemCount - 1)
@@ -1045,6 +1290,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun populateChannelsForSearch(
+        query: String,
+        favoriteIds: Set<String> = repository.getFavoriteChannelIdsSnapshot()
+    ) {
+        val needle = query.lowercase(Locale.ROOT)
+        val list = allChannels.mapIndexedNotNull { idx, ch ->
+            val numStr = String.format(Locale.US, "%03d", idx + 1)
+            val matched = ch.name.lowercase(Locale.ROOT).contains(needle) ||
+                ch.group.lowercase(Locale.ROOT).contains(needle) ||
+                numStr.contains(needle)
+            if (matched) ChannelDisplayItem(idx + 1, ch) else null
+        }
+        val activeId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id.orEmpty()
+        binding.tvDrawerSubtitle.text = "搜索 “$query” · 找到 ${list.size} 个频道"
+        channelAdapter.submitList(list, activeId, favoriteIds)
+    }
+
     private fun populateChannelsForGroup(
         groupName: String,
         favoriteIds: Set<String> = repository.getFavoriteChannelIdsSnapshot()
@@ -1054,19 +1316,30 @@ class MainActivity : AppCompatActivity() {
             if (matched) ChannelDisplayItem(idx + 1, ch) else null
         }
         val activeId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id.orEmpty()
+        binding.tvDrawerSubtitle.text = if (groupName.isNotBlank()) "$groupName · ${list.size} 个频道" else "共 ${allChannels.size} 个频道"
         channelAdapter.submitList(list, activeId, favoriteIds)
     }
 
     private fun openManageDialog() {
         if (isCurrentlyInPip()) return
+        hideOsdImmediate()
+        isManageClosing = false
+        binding.manageDialogOverlay.animate().cancel()
+        binding.manageDialogCard.animate().cancel()
+        binding.manageDialogOverlay.alpha = 0f
         binding.manageDialogOverlay.visibility = View.VISIBLE
         binding.manageDialogOverlay.bringToFront()
+        binding.manageDialogCard.alpha = 0f
+        binding.manageDialogCard.scaleX = 0.94f
+        binding.manageDialogCard.scaleY = 0.94f
+        binding.manageDialogOverlay.animate().alpha(1f).setDuration(200L).setInterpolator(appleEaseOut).start()
+        binding.manageDialogCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(250L).setInterpolator(appleEaseOut).start()
         updateRawModeUi()
         updateManagePlaybackUi()
         startLocalWebServer()
         binding.manageDialogCard.postDelayed({
             if (isManageDialogVisible()) binding.btnToggleRawMode.requestFocus()
-        }, 50L)
+        }, 60L)
     }
 
     private fun cycleResizeModeAndNotify() {
@@ -1105,7 +1378,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeManageDialog() {
-        binding.manageDialogOverlay.visibility = View.GONE
+        if (binding.manageDialogOverlay.visibility != View.VISIBLE || isManageClosing) return
+        isManageClosing = true
+        binding.manageDialogOverlay.animate().cancel()
+        binding.manageDialogCard.animate().cancel()
+        binding.manageDialogCard.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(160L).setInterpolator(appleEaseIn).start()
+        binding.manageDialogOverlay.animate().alpha(0f).setDuration(170L).setInterpolator(appleEaseIn).withEndAction {
+            isManageClosing = false
+            binding.manageDialogOverlay.visibility = View.GONE
+            binding.manageDialogOverlay.alpha = 1f
+            binding.manageDialogCard.alpha = 1f
+            binding.manageDialogCard.scaleX = 1f
+            binding.manageDialogCard.scaleY = 1f
+        }.start()
         stopLocalWebServer()
     }
 
@@ -1205,19 +1490,48 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun toggleHudVisibility() {
+        if (binding.osdContainer.visibility == View.VISIBLE || binding.topRightQuickBar.visibility == View.VISIBLE) {
+            mainHandler.removeCallbacks(hideOsdRunnable)
+            hideOsdRunnable.run()
+        } else {
+            showCurrentOsd()
+        }
+    }
+
+    private fun updateOsdFavoriteIcon(overrideFav: Boolean? = null) {
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
+        val isFav = overrideFav ?: (ch.id in repository.getFavoriteChannelIdsSnapshot())
+        binding.btnOsdFavorite.setImageResource(
+            if (isFav) R.drawable.ic_apple_star_filled else R.drawable.ic_apple_star_outline
+        )
+        binding.btnOsdFavorite.contentDescription = if (isFav) "取消收藏 ${ch.name}" else "收藏 ${ch.name}"
+    }
+
     private fun showOsd(channel: Channel, globalIndex: Int, sourceIndex: Int, engineType: EngineType, notice: String? = null) {
         if (isCurrentlyInPip()) return
         val total = channel.sources.size.coerceAtLeast(1)
         val idx = sourceIndex.coerceIn(0, total - 1)
+        binding.tvOsdClock.text = clockFormat.format(Date())
         binding.tvOsdNumber.text = String.format(Locale.US, "%03d", globalIndex + 1)
         binding.tvOsdLogo.text = ChannelAdapter.buildLogoMonogram(channel.name)
+        val (osdStart, osdEnd, osdStroke) = ChannelAdapter.resolveBadgeColors(channel)
+        val osdDensity = resources.displayMetrics.density
+        binding.tvOsdLogo.background = android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(osdStart, osdEnd)
+        ).apply {
+            cornerRadius = 13f * osdDensity
+            setStroke((0.75f * osdDensity).toInt().coerceAtLeast(1), osdStroke)
+        }
         binding.tvOsdChannelName.text = channel.name
         binding.tvOsdGroup.text = channel.group
         binding.tvOsdSourceBadge.text = "线路 ${idx + 1}/$total · ${engineType.name}"
+        updateOsdFavoriteIcon(channel.id in repository.getFavoriteChannelIdsSnapshot())
 
         val (currentProgram, nextProgram) = repository.getCurrentAndNextProgram(channel)
         if (currentProgram != null) {
-            binding.tvOsdCurrentProgram.text = "正在播出：${currentProgram.title}"
+            binding.tvOsdCurrentProgram.text = "正在播出 · ${currentProgram.title}"
             binding.tvOsdCurrentProgram.visibility = View.VISIBLE
             val duration = currentProgram.endMs - currentProgram.startMs
             val progress = if (duration > 0L) {
@@ -1230,7 +1544,7 @@ class MainActivity : AppCompatActivity() {
             binding.pbOsdProgramProgress.visibility = View.GONE
         }
         if (nextProgram != null) {
-            binding.tvOsdNextProgram.text = "接下来：${nextProgram.title}"
+            binding.tvOsdNextProgram.text = "接下来 · ${nextProgram.title}"
             binding.tvOsdNextProgram.visibility = View.VISIBLE
         } else {
             binding.tvOsdNextProgram.visibility = View.GONE
@@ -1240,38 +1554,57 @@ class MainActivity : AppCompatActivity() {
             text = notice.orEmpty()
             visibility = if (!notice.isNullOrBlank()) View.VISIBLE else View.GONE
         }
-        fadeInView(binding.osdContainer)
+        slideInView(binding.osdContainer, dpToPx(14f))
         if (binding.numericJumpCard.visibility != View.VISIBLE) {
-            fadeInView(binding.topRightQuickBar)
+            slideInView(binding.topRightQuickBar, -dpToPx(14f))
             binding.topRightQuickBar.bringToFront()
         }
+        mainHandler.removeCallbacks(clockTickRunnable)
+        mainHandler.postDelayed(clockTickRunnable, 30_000L)
         resetOsdTimeout()
     }
 
-    private fun fadeInView(view: View) {
+    private fun slideInView(view: View, fromTranslationY: Float) {
         view.animate().cancel()
         if (view.visibility != View.VISIBLE) {
             view.alpha = 0f
+            view.translationY = fromTranslationY
             view.visibility = View.VISIBLE
         }
-        view.animate().alpha(1f).setDuration(180L).start()
+        view.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(240L)
+            .setInterpolator(appleEaseOut)
+            .start()
     }
 
     private fun resetOsdTimeout() {
         mainHandler.removeCallbacks(hideOsdRunnable)
-        mainHandler.postDelayed(hideOsdRunnable, 3000L)
+        mainHandler.postDelayed(hideOsdRunnable, 4500L)
     }
 
     private fun hideOsdImmediate() {
         mainHandler.removeCallbacks(hideOsdRunnable)
+        mainHandler.removeCallbacks(clockTickRunnable)
         binding.osdContainer.animate().cancel()
         binding.osdContainer.visibility = View.GONE
+        binding.osdContainer.alpha = 1f
+        binding.osdContainer.translationY = 0f
         binding.tvOsdCurrentProgram.visibility = View.GONE
         binding.pbOsdProgramProgress.visibility = View.GONE
         binding.tvOsdNextProgram.visibility = View.GONE
         binding.tvOsdNotice.visibility = View.GONE
         binding.topRightQuickBar.animate().cancel()
         binding.topRightQuickBar.visibility = View.GONE
+        binding.topRightQuickBar.alpha = 1f
+        binding.topRightQuickBar.translationY = 0f
+    }
+
+    private fun performAppleHaptic(feedbackConstant: Int) {
+        runCatching {
+            binding.root.performHapticFeedback(feedbackConstant)
+        }
     }
 
     private fun handleDoubleBackExit() {

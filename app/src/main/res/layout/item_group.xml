@@ -10,7 +10,7 @@
     android:minHeight="48dp"
     android:nextFocusRight="@+id/rvChannels"
     android:orientation="horizontal"
-    android:paddingHorizontal="12dp"
+    android:paddingHorizontal="14dp"
     android:paddingVertical="10dp">
 
     <TextView
@@ -18,10 +18,13 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_weight="1"
+        android:duplicateParentState="true"
         android:ellipsize="end"
+        android:fontFamily="@font/inter"
+        android:letterSpacing="-0.01"
         android:maxLines="1"
-        android:textColor="@color/tivi_text_primary"
-        android:textSize="14sp"
+        android:textColor="@color/selector_tv_item_text_primary"
+        android:textSize="13.5sp"
         android:textStyle="bold" />
 
     <TextView
@@ -29,7 +32,14 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="6dp"
-        android:textColor="@color/tivi_text_secondary"
-        android:textSize="11sp" />
+        android:duplicateParentState="true"
+        android:fontFamily="@font/inter"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:minWidth="22dp"
+        android:paddingHorizontal="4dp"
+        android:textColor="@color/selector_tv_badge_text"
+        android:textSize="12sp"
+        android:textStyle="normal" />
 
 </LinearLayout>

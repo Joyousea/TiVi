@@ -8,9 +8,14 @@
         <item name="android:windowContentOverlay">@null</item>
         <item name="android:windowBackground">@color/tivi_bg_dark</item>
         <item name="android:colorBackground">@color/tivi_bg_dark</item>
-        <item name="colorPrimary">@color/tivi_accent_cyan</item>
+        <item name="colorPrimary">@color/tivi_accent_blue</item>
         <item name="colorPrimaryDark">@color/tivi_bg_dark</item>
-        <item name="colorAccent">@color/tivi_accent_cyan</item>
+        <item name="colorAccent">@color/tivi_accent_blue</item>
+        <item name="android:fontFamily">@font/inter</item>
+        <item name="fontFamily">@font/inter</item>
+        <item name="android:textColorPrimary">@color/tivi_text_primary</item>
+        <item name="android:textColorSecondary">@color/tivi_text_secondary</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
     </style>
 
 </resources>

@@ -1,10 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="tivi_bg_dark">#FF0B1320</color>
-    <color name="tivi_surface_dark">#FF131D2E</color>
-    <color name="tivi_accent_cyan">#FF00E5FF</color>
-    <color name="tivi_text_primary">#FFF4F7FB</color>
-    <color name="tivi_text_secondary">#FF9FB0C7</color>
+    <!-- Apple Native Dark + Liquid Glass System Palette (iOS 26 / tvOS 26 inspired) -->
+    <color name="tivi_bg_dark">#FF000000</color>
+    <color name="tivi_surface_dark">#FF1C1C1E</color>
+    <color name="tivi_surface_elevated">#FF2C2C2E</color>
+    <color name="tivi_accent_cyan">#FF0A84FF</color>
+    <color name="tivi_accent_glow">#FFFFFFFF</color>
+    <color name="tivi_accent_blue">#FF0A84FF</color>
+    <color name="tivi_accent_blue_soft">#FF64B5FF</color>
+    <color name="tivi_accent_amber">#FFFFD60A</color>
+    <color name="tivi_accent_emerald">#FF30D158</color>
+    <color name="tivi_accent_rose">#FFFF453A</color>
+    <color name="tivi_accent_live">#FFFF375F</color>
+    <color name="tivi_text_primary">#FFFFFFFF</color>
+    <color name="tivi_text_secondary">#B3EBEBF5</color>
+    <color name="tivi_text_muted">#7AEBEBF5</color>
+    <color name="tivi_text_on_focus">#FF000000</color>
+    <color name="tivi_text_secondary_on_focus">#B81C1C1E</color>
+    <color name="tivi_divider">#1FFFFFFF</color>
+    <color name="tivi_border_subtle">#2EFFFFFF</color>
+    <color name="apple_scrim">#99000000</color>
+    <color name="apple_glass_fill">#D91C1C1E</color>
+    <color name="apple_control_fill">#24FFFFFF</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 </resources>

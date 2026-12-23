@@ -2,64 +2,99 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="6dp"
+    android:layout_marginBottom="5dp"
     android:background="@drawable/bg_focus_item"
     android:clickable="true"
     android:focusable="true"
     android:gravity="center_vertical"
-    android:minHeight="54dp"
+    android:minHeight="60dp"
     android:nextFocusLeft="@+id/rvGroups"
     android:orientation="horizontal"
-    android:paddingHorizontal="12dp"
-    android:paddingVertical="8dp">
+    android:paddingStart="8dp"
+    android:paddingEnd="14dp"
+    android:paddingVertical="9dp">
+
+    <View
+        android:id="@+id/activeIndicator"
+        android:layout_width="3dp"
+        android:layout_height="26dp"
+        android:layout_marginEnd="7dp"
+        android:background="@drawable/bg_active_indicator"
+        android:visibility="invisible" />
 
     <TextView
         android:id="@+id/tvChannelNumber"
-        android:layout_width="36dp"
+        android:layout_width="32dp"
         android:layout_height="wrap_content"
-        android:fontFamily="monospace"
+        android:duplicateParentState="true"
+        android:fontFamily="@font/inter"
+        android:fontFeatureSettings="tnum"
         android:gravity="center"
-        android:textColor="@color/tivi_accent_cyan"
-        android:textSize="13sp"
+        android:textColor="@color/selector_tv_item_text_secondary"
+        android:textSize="12sp"
         android:textStyle="bold" />
 
     <TextView
         android:id="@+id/tvChannelLogo"
-        android:layout_width="34dp"
-        android:layout_height="34dp"
-        android:layout_marginStart="6dp"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
         android:background="@drawable/bg_logo_badge"
+        android:fontFamily="@font/inter"
         android:gravity="center"
-        android:textColor="@color/tivi_accent_cyan"
+        android:letterSpacing="-0.03"
+        android:textColor="@color/white"
         android:textSize="13sp"
         android:textStyle="bold" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
+        android:duplicateParentState="true"
         android:orientation="vertical">
 
         <TextView
             android:id="@+id/tvChannelName"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:duplicateParentState="true"
             android:ellipsize="end"
+            android:fontFamily="@font/inter"
+            android:letterSpacing="-0.01"
             android:maxLines="1"
-            android:textColor="@color/tivi_text_primary"
-            android:textSize="14sp"
+            android:textColor="@color/selector_tv_item_text_primary"
+            android:textSize="14.5sp"
             android:textStyle="bold" />
 
-        <TextView
-            android:id="@+id/tvChannelEngine"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/tivi_text_secondary"
-            android:textSize="11sp" />
+            android:duplicateParentState="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/liveDot"
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_live_dot"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvChannelEngine"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:duplicateParentState="true"
+                android:ellipsize="end"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:textColor="@color/selector_tv_item_text_secondary"
+                android:textSize="11.5sp" />
+        </LinearLayout>
     </LinearLayout>
 
     <TextView
@@ -67,10 +102,13 @@
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="8dp"
-        android:background="@drawable/bg_logo_badge"
-        android:paddingHorizontal="6dp"
+        android:background="@drawable/bg_tv_badge_focusable"
+        android:duplicateParentState="true"
+        android:fontFamily="@font/inter"
+        android:fontFeatureSettings="tnum"
+        android:paddingHorizontal="8dp"
         android:paddingVertical="3dp"
-        android:textColor="@color/tivi_accent_cyan"
+        android:textColor="@color/selector_tv_badge_text"
         android:textSize="11sp"
         android:textStyle="bold"
         android:visibility="gone" />
