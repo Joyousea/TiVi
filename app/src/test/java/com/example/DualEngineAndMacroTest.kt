@@ -418,9 +418,14 @@ class DualEngineAndMacroTest {
     fun `WebViewController YouTube bloat path and SPA history helpers classify accurately`() {
         assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/youtubei/v1/player/ad_break"))
         assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/live_chat"))
-        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/api/stats/playback"))
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/pagead/viewthroughconversion"))
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/get_midroll_info"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/api/stats/playback"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/generate_204"))
         assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/watch"))
         assertFalse(WebViewController.isYoutubeBloatPath("rr1---sn-abc.googlevideo.com", "/videoplayback"))
+        assertTrue(WebViewController.isAbortedNavigationError("net::ERR_ABORTED"))
+        assertFalse(WebViewController.isAbortedNavigationError("net::ERR_NAME_NOT_RESOLVED"))
 
         assertEquals("dQw4w9WgXcQ", WebViewController.extractYouTubeVideoId("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5s"))
         assertEquals("abc123", WebViewController.extractYouTubeVideoId("https://youtu.be/abc123?si=xyz"))

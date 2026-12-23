@@ -80,6 +80,7 @@ class WebViewController(
     @Volatile private var webRenderMode: WebRenderMode = loadInitialWebRenderMode(prefs)
     @Volatile private var isWebEnginePaused: Boolean = false
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
+    @Volatile private var awaitingPageStart: Boolean = false
     @Volatile private var retriedYoutubeVideosFallbackForSession: Boolean = false
     @Volatile private var sniffingEnabled: Boolean = false
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
@@ -172,6 +173,7 @@ class WebViewController(
                 super.onPageStarted(view, url, favicon)
                 val targetUrl = url.orEmpty()
                 if (targetUrl != ABOUT_BLANK) {
+                    awaitingPageStart = false
                     callbacks.onLoadingStateChanged(activeSessionId, true)
                 }
             }
@@ -180,6 +182,7 @@ class WebViewController(
                 super.onPageFinished(view, url)
                 val targetUrl = url.orEmpty()
                 if (targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
+                if (awaitingPageStart && targetUrl != currentSource?.url) return
                 val session = activeSessionId
                 val generation = loadGeneration.get()
                 runOnMainImmediate {
@@ -216,7 +219,8 @@ class WebViewController(
                 if (request?.isForMainFrame == true &&
                     status >= 400 &&
                     failedUrl != ABOUT_BLANK &&
-                    !isRawMode
+                    !isRawMode &&
+                    !(awaitingPageStart && failedUrl != currentSource?.url)
                 ) {
                     if (status == 404 && !retriedYoutubeVideosFallbackForSession) {
                         val fallbackUrl = resolveYoutubeLiveFallbackUrl(failedUrl)
@@ -242,9 +246,15 @@ class WebViewController(
 
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                 super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true && request.url?.toString().orEmpty() != ABOUT_BLANK) {
+                val failedUrl = request?.url?.toString().orEmpty()
+                val errDesc = error?.description?.toString().orEmpty()
+                if (request?.isForMainFrame == true &&
+                    failedUrl != ABOUT_BLANK &&
+                    !isAbortedNavigationError(errDesc) &&
+                    !(awaitingPageStart && failedUrl != currentSource?.url)
+                ) {
                     cancelPageTimeout()
-                    callbacks.onStreamError(activeSessionId, error?.description?.toString()?.ifBlank { null } ?: "网页加载失败")
+                    callbacks.onStreamError(activeSessionId, errDesc.ifBlank { null } ?: "网页加载失败")
                 }
             }
 
@@ -274,6 +284,7 @@ class WebViewController(
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
+        awaitingPageStart = true
         retriedYoutubeVideosFallbackForSession = false
         sniffingEnabled = enableStreamSniffing && !isNonSniffablePage(source.url)
         ignoredSniffUrls = ignoredUrls.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -473,9 +484,11 @@ class WebViewController(
         }
     }
 
-    fun hardStop(pauseEngine: Boolean = true) {
+    fun hardStop(pauseEngine: Boolean = true, clearBlank: Boolean = true) {
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
+        awaitingPageStart = false
+        retriedYoutubeVideosFallbackForSession = false
         sniffEmittedForSession.set(false)
         reportedSniffUrls.clear()
         currentUrl = ""
@@ -484,10 +497,10 @@ class WebViewController(
         runOnMainImmediate {
             cancelPageTimeout()
             webView.alpha = 1f
-            webView.visibility = View.GONE
+            if (clearBlank) webView.visibility = View.GONE
             runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
             runCatching { webView.stopLoading() }
-            runCatching { webView.loadUrl(ABOUT_BLANK) }
+            if (clearBlank) runCatching { webView.loadUrl(ABOUT_BLANK) }
             if (pauseEngine && !isWebEnginePaused) {
                 runCatching { webView.onPause() }
                 runCatching { webView.pauseTimers() }
@@ -672,20 +685,17 @@ class WebViewController(
             val host = uri.host?.lowercase().orEmpty()
             if (host.isBlank()) return null
             if (isYoutubeBloatPath(host, path)) {
-                // Return 204 No Content so YouTube player fetch/beacon promises resolve cleanly without errors
-                return WebResourceResponse(
-                    "text/plain",
-                    "UTF-8",
-                    204,
-                    "No Content",
-                    emptyMap(),
-                    ByteArrayInputStream(ByteArray(0))
-                )
+                // Return safe empty 200 response; Chromium WebView can stall/error on 204 responses carrying an InputStream
+                return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }
             if (AD_HOST_KEYWORDS.any { host.contains(it) }) {
                 return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }
             return null
+        }
+
+        fun isAbortedNavigationError(description: String): Boolean {
+            return description.contains("ERR_ABORTED", ignoreCase = true)
         }
 
         fun isYoutubeBloatPath(host: String, path: String): Boolean {
@@ -750,16 +760,12 @@ class WebViewController(
         private val YOUTUBE_BLOAT_PATHS = listOf(
             "/live_chat",
             "/youtubei/v1/live_chat/",
-            "/youtubei/v1/log_event",
             "/youtubei/v1/player/ad_break",
             "/youtubei/v1/feedback",
             "/youtubei/v1/notification/",
             "/pagead/",
             "/get_midroll_info",
-            "/api/stats/",
-            "/ptracking",
-            "/generate_204",
-            "/error_204"
+            "/ptracking"
         )
 
         fun isNonSniffablePage(rawUrl: String): Boolean {

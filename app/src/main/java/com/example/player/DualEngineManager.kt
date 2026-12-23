@@ -16,6 +16,7 @@ import com.example.model.EngineType
 import com.example.model.StreamSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -71,6 +72,7 @@ class DualEngineManager(
     private var activeTakeoverSniffedUrl: String? = null
     private var activeTakeoverHeaders: Map<String, String> = emptyMap()
     private val youtubeResolver = YouTubeStreamResolver()
+    private var youtubeResolveJob: Job? = null
     private var pendingYoutubeWatchFallback: Pair<Int, String>? = null
     private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
     private val blacklistedSniffUrlsByPage = ConcurrentHashMap<String, MutableSet<String>>()
@@ -166,8 +168,6 @@ class DualEngineManager(
             attemptedIndices.clear()
             pausedByFocusLoss = false
 
-            val pauseWeb = resolveEngine(channel.sources[safeIndex]) != EngineType.WEB
-            silenceAndStopBothEngines(pauseWebEngine = pauseWeb)
             requestAudioFocus()
             prewarmDnsForChannel(channel)
             startSourceInternal(safeIndex)
@@ -181,8 +181,6 @@ class DualEngineManager(
             attemptedIndices.clear()
             pausedByFocusLoss = false
 
-            val pauseWeb = resolveEngine(channel.sources[sourceIndex]) != EngineType.WEB
-            silenceAndStopBothEngines(pauseWebEngine = pauseWeb)
             requestAudioFocus()
             startSourceInternal(sourceIndex)
             listener.onOsdNotice("已切换至线路 ${sourceIndex + 1}")
@@ -191,12 +189,14 @@ class DualEngineManager(
 
     fun stopAll() {
         currentSessionId = sessionCounter.incrementAndGet()
+        youtubeResolveJob?.cancel()
+        youtubeResolveJob = null
         runOnMainImmediate {
             currentChannel = null
             attemptedIndices.clear()
             clearTakeoverState()
             pausedByFocusLoss = false
-            silenceAndStopBothEngines()
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
             abandonAudioFocus()
             listener.onLoadingChanged(false)
         }
@@ -299,8 +299,9 @@ class DualEngineManager(
         }
 
         val pauseWebForNext = resolvedEngine != EngineType.WEB
+        val clearBlankForNext = resolvedEngine != EngineType.WEB
         currentEngineType = resolvedEngine
-        silenceAndStopBothEngines(pauseWebEngine = pauseWebForNext)
+        silenceAndStopBothEngines(pauseWebEngine = pauseWebForNext, clearWebBlank = clearBlankForNext)
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
         listener.onLoadingChanged(true)
@@ -317,7 +318,7 @@ class DualEngineManager(
                     !skipSniffCache
                 ) {
                     listener.onOsdNotice("正在解析 YouTube 直播流…")
-                    scope.launch {
+                    youtubeResolveJob = scope.launch {
                         val resolved = youtubeResolver.resolve(source.url)
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
@@ -341,7 +342,7 @@ class DualEngineManager(
                                     "Referer" to "https://www.youtube.com/"
                                 )
                                 currentEngineType = EngineType.EXO
-                                silenceAndStopBothEngines()
+                                silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
                                 listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
                                 listener.onLoadingChanged(true)
                                 listener.onOsdNotice("已转原生高清直连")
@@ -358,11 +359,12 @@ class DualEngineManager(
                                     extraHeaders = activeTakeoverHeaders
                                 )
                             } else {
-                                pendingYoutubeWatchFallback = sourceIndex to resolved.watchUrl
+                                // Load first-party watch page directly to avoid Error 150/152/153 embed blocks in WebView
+                                pendingYoutubeWatchFallback = null
                                 webController.load(
                                     sessionId = sessionId,
                                     source = source.copy(
-                                        url = resolved.embedUrl,
+                                        url = resolved.watchUrl,
                                         referer = "https://www.youtube.com/"
                                     ),
                                     enableStreamSniffing = false,
@@ -533,6 +535,8 @@ class DualEngineManager(
     }
 
     private fun clearTakeoverState() {
+        youtubeResolveJob?.cancel()
+        youtubeResolveJob = null
         activeTakeoverWebSourceIndex = null
         activeTakeoverWebUrl = null
         activeTakeoverSniffedUrl = null
@@ -586,11 +590,11 @@ class DualEngineManager(
         }
     }
 
-    private fun silenceAndStopBothEngines(pauseWebEngine: Boolean = true) {
+    private fun silenceAndStopBothEngines(pauseWebEngine: Boolean = true, clearWebBlank: Boolean = true) {
         exoController.setMuted(true)
         exoController.pause()
         exoController.hardStop()
-        webController.hardStop(pauseEngine = pauseWebEngine)
+        webController.hardStop(pauseEngine = pauseWebEngine, clearBlank = clearWebBlank)
     }
 
     private fun findNextBackupSourceIndex(totalSources: Int): Int? {
