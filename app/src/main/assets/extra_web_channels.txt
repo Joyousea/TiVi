@@ -1,22 +1,36 @@
 新闻频道,#genre#
-无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live
-有线新闻 HOY 76,https://www.youtube.com/@HOY76CableNews/live
-ViuTV 香港直播,https://www.youtube.com/@ViuTV/live
+无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live#https://www.youtube.com/@tvbnewsofficial/videos
+有线新闻 HOY 76,https://www.youtube.com/@HOY76CableNews/live#https://www.youtube.com/@HOY76CableNews/videos
+ViuTV 香港直播,https://www.youtube.com/@ViuTV/live#https://www.youtube.com/@ViuTV/videos
 台视新闻 TTV News,https://www.youtube.com/@TTV_NEWS/live#https://www.youtube.com/@TTVLIVE/live
-中视新闻 CTV News,https://www.youtube.com/@chinatvnews/live
-华视新闻 CTS News,https://www.youtube.com/@CtsTw/live
-年代新闻 Era News,https://www.youtube.com/@年代新聞CH50/live
-壹电视 NextTV,https://www.youtube.com/@壹電視NEXTTV/live
-Al Jazeera Live（YT）,https://www.youtube.com/@AlJazeeraEnglish/live
-DW News Live（YT）,https://www.youtube.com/@DWNews/live
-France 24 Live（YT）,https://www.youtube.com/@FRANCE24English/live
+中视新闻 CTV News,https://www.youtube.com/@chinatvnews/live#https://www.youtube.com/@chinatvnews/videos
+华视新闻 CTS News,https://www.youtube.com/@CtsTw/live#https://www.youtube.com/@CtsTw/videos
+年代新闻 Era News,https://www.youtube.com/@年代新聞CH50/live#https://www.youtube.com/@年代新聞CH50/videos
+壹电视 NextTV,https://www.youtube.com/@壹電視NEXTTV/live#https://www.youtube.com/@壹電視NEXTTV/videos
+Al Jazeera Live（YT）,https://www.youtube.com/@AlJazeeraEnglish/live#https://www.youtube.com/@AlJazeeraEnglish/videos
+DW News Live（YT）,https://www.youtube.com/@DWNews/live#https://www.youtube.com/@DWNews/videos
+France 24 Live（YT）,https://www.youtube.com/@France24_en/live#https://www.youtube.com/@France24_en/videos
+Sky News Live（YT）,https://www.youtube.com/@SkyNews/live#https://www.youtube.com/@SkyNews/videos
+ABC News Live（YT）,https://www.youtube.com/@ABCNews/live#https://www.youtube.com/@ABCNews/videos
+CBS News Live（YT）,https://www.youtube.com/@CBSNews/live#https://www.youtube.com/@CBSNews/videos
+NBC News Live（YT）,https://www.youtube.com/@NBCNews/live#https://www.youtube.com/@NBCNews/videos
+NHK World（YT）,https://www.youtube.com/@NHKWorldJapan/live#https://www.youtube.com/@NHKWorldJapan/videos
+CNA 新加坡新闻（YT）,https://www.youtube.com/@channelnewsasia/live#https://www.youtube.com/@channelnewsasia/videos
+Euronews Live（YT）,https://www.youtube.com/@euronews/live#https://www.youtube.com/@euronews/videos
 
 儿童频道,#genre#
-梦工厂动画 DreamWorksTV,https://www.youtube.com/@DreamWorksTV/live#https://www.youtube.com/@DreamWorksTV/videos
-Peacock Kids 梦工厂精选,https://www.youtube.com/@PeacockKids/live#https://www.youtube.com/@PeacockKids/videos
+梦工厂动画 DreamWorksTV,https://www.youtube.com/@DreamworksTVWorld/live#https://www.youtube.com/@DreamworksTVWorld/videos
+Universal Kids 环球儿童,https://www.youtube.com/@UniversalKids/live#https://www.youtube.com/@UniversalKids/videos
+Nick Jr. 幼儿频道（YT）,https://www.youtube.com/@NickJr/live#https://www.youtube.com/@NickJr/videos
+Cartoon Network（YT）,https://www.youtube.com/@CartoonNetwork/live#https://www.youtube.com/@CartoonNetwork/videos
+Nickelodeon（YT）,https://www.youtube.com/@Nickelodeon/live#https://www.youtube.com/@Nickelodeon/videos
+PBS Kids（YT）,https://www.youtube.com/@PBSKIDS/live#https://www.youtube.com/@PBSKIDS/videos
 东森幼幼 YOYO TV,https://www.youtube.com/@yoyotvebc/live#https://www.youtube.com/@yoyotvebc/videos
 MOMO 亲子台,https://www.youtube.com/@momokidsYT/live#https://www.youtube.com/@momokidsYT/videos
 巧虎官方频道,https://www.youtube.com/@BenesseTaiwan/live#https://www.youtube.com/@BenesseTaiwan/videos
 宝宝巴士 BabyBus,https://www.youtube.com/@babybus/live#https://www.youtube.com/@BabyBusTC/live
 Moonbug Kids（YT）,https://www.youtube.com/@MoonbugKids/live#https://www.youtube.com/@MoonbugKids/videos
 Super Simple Songs 儿歌,https://www.youtube.com/@SuperSimpleSongs/live#https://www.youtube.com/@SuperSimpleSongs/videos
+CoComelon 儿歌（YT）,https://www.youtube.com/@CoComelon/live#https://www.youtube.com/@CoComelon/videos
+Peppa Pig 小猪佩奇（YT）,https://www.youtube.com/@PeppaPigOfficial/live#https://www.youtube.com/@PeppaPigOfficial/videos
+Bluey 布鲁伊（YT）,https://www.youtube.com/@BlueyOfficialChannel/live#https://www.youtube.com/@BlueyOfficialChannel/videos

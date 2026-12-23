@@ -444,15 +444,38 @@ class RepositoryTest {
         assertNotNull(news.firstOrNull { it.name == "有线新闻 HOY 76" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(news.firstOrNull { it.name == "台视新闻 TTV News" && it.sources.size >= 2 })
 
-        assertNotNull(kids.firstOrNull { it.name == "梦工厂动画（直连）" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(kids.firstOrNull { it.name == "Cartoon Network Asia 卡通频道" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(kids.firstOrNull { it.name == "MeTV Toons 经典卡通" && it.sources.first().engine == EngineType.EXO })
         assertNotNull(kids.firstOrNull { it.name == "梦工厂动画 DreamWorksTV" && it.sources.first().engine == EngineType.WEB && it.sources.size >= 2 })
-        assertNotNull(kids.firstOrNull { it.name == "Peacock Kids 梦工厂精选" && it.sources.first().engine == EngineType.WEB })
-        assertNotNull(kids.firstOrNull { it.name == "PBS Kids" && it.sources.first().engine == EngineType.EXO })
+        assertNotNull(kids.firstOrNull { it.name == "Universal Kids 环球儿童" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "Nick Jr. 幼儿频道（YT）" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "Cartoon Network（YT）" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "Nickelodeon（YT）" && it.sources.first().engine == EngineType.WEB })
+        assertNotNull(kids.firstOrNull { it.name == "PBS Kids" && it.sources.first().engine == EngineType.EXO && it.sources.size >= 2 })
         assertNotNull(kids.firstOrNull { it.name == "东森幼幼 YOYO TV" && it.sources.first().engine == EngineType.WEB })
         assertNotNull(kids.firstOrNull { it.name == "宝宝巴士 BabyBus" && it.sources.first().engine == EngineType.WEB })
 
+        val knownDeadUrls = listOf(
+            "live-hls-web-aje.getaj.net/AJE/index.m3u8",
+            "euronews.alteox.app/hls/en_stream.m3u8",
+            "cbsnews.akamaized.net/hls/live/2020607/cbsnlineup_8/master.m3u8",
+            "152.32.229.52:5050/4gtv-live017/index.m3u8",
+            "livestream.pbskids.org/out/v1/1e3d77b418ad4a819b3f4c80ac0373b5/est.m3u8",
+            "@FRANCE24English/live",
+            "@DreamWorksTV/live",
+            "@PeacockKids/live",
+            "@DreamWorksJR/live"
+        )
+        (news + kids).forEach { ch ->
+            ch.sources.forEach { src ->
+                knownDeadUrls.forEach { dead ->
+                    assertFalse("Dead URL still present in ${ch.name}: ${src.url}", src.url.contains(dead, ignoreCase = true))
+                }
+            }
+        }
+
         val ytUrls = listOf(
-            "https://www.youtube.com/@DreamWorksTV/live",
+            "https://www.youtube.com/@DreamworksTVWorld/live",
             "https://www.youtube-nocookie.com/embed/abc",
             "https://youtu.be/abc123"
         )
@@ -465,6 +488,8 @@ class RepositoryTest {
             assertTrue("Script for $url missing smooth quality cap", code.contains("applySmoothQuality"))
             assertTrue("Script for $url missing live-edge sync", code.contains("jumpLiveEdgeIfLagging"))
             assertTrue("Script for $url missing stall failover", code.contains("onPlaybackStalled"))
+            assertTrue("Script for $url missing currentVideoEndpoint parser", code.contains("currentVideoEndpoint"))
+            assertTrue("Script for $url missing embed-disabled error detection", code.contains("error 153"))
         }
     }
 }

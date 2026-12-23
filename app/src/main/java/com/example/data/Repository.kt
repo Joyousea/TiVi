@@ -658,6 +658,7 @@ class Repository private constructor(private val appContext: Context) {
             if (mergeMissingBuiltinExtraWebChannelsLocked(defaultExtraWeb)) channelsDirty = true
             if (mergeMissingBuiltinIptvChannelsLocked(defaultIptv)) channelsDirty = true
             if (mergeMissingBuiltinDefaultM3uChannelsLocked()) channelsDirty = true
+            if (pruneDeadNewsKidsSourcesLocked()) channelsDirty = true
         } else { channelsCache.addAll(buildDefaultChannelsFromAssets(defaultWeb, defaultExtraWeb, defaultIptv)); channelsDirty = true }
         val sorted = sortChannelsByGroupPriority(channelsCache)
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
@@ -817,6 +818,30 @@ class Repository private constructor(private val appContext: Context) {
         return changed
     }
 
+    private fun pruneDeadNewsKidsSourcesLocked(): Boolean {
+        var changed = false
+        val iterator = channelsCache.listIterator()
+        while (iterator.hasNext()) {
+            val ch = iterator.next()
+            if (ch.group != GROUP_NEWS && ch.group != GROUP_KIDS) continue
+            val filtered = ch.sources.filterNot { src ->
+                DEAD_NEWS_KIDS_URLS.any { dead -> src.url.equals(dead, ignoreCase = true) || src.url.contains(dead, ignoreCase = true) }
+            }.toMutableList()
+            if (filtered.size != ch.sources.size) {
+                changed = true
+                if (filtered.isEmpty()) {
+                    if (ch.name in RETIRED_EMPTY_KIDS_CHANNEL_NAMES) {
+                        iterator.remove()
+                    }
+                } else {
+                    for (j in filtered.indices) filtered[j] = filtered[j].copy(label = "线路${j + 1}")
+                    iterator.set(ch.copy(sources = filtered))
+                }
+            }
+        }
+        return changed
+    }
+
     private fun loadDefaultScriptsFromAssets(): List<UserScript> = runCatching {
         val text = appContext.assets.open(DEFAULT_SCRIPTS_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }
         if (text.isBlank()) return@runCatching emptyList()
@@ -917,6 +942,29 @@ class Repository private constructor(private val appContext: Context) {
         const val GROUP_HK_TW = "港台频道"; const val GROUP_TAIWAN = "台湾频道"; const val OFFICIAL_WEB_GROUP = "官方网页"
         const val GROUP_CUSTOM = "自定义源"; const val GROUP_LOCAL = "地方频道"; const val GROUP_INTERNATIONAL = "国际频道"
         const val GROUP_NEWS = "新闻频道"; const val GROUP_KIDS = "儿童频道"
+        private val DEAD_NEWS_KIDS_URLS = setOf(
+            "live-hls-web-aje.getaj.net/AJE/index.m3u8",
+            "euronews.alteox.app/hls/en_stream.m3u8",
+            "d1mpprlbe8tn2j.cloudfront.net/v1/master/7b67fbda7ab859400a821e9aa0deda20ab7ca3d2/euronewsLive",
+            "abcnews-streams.akamaized.net/hls/live/2023560/abcnewshudson1/master.m3u8",
+            "cbsnews.akamaized.net/hls/live/2020607/cbsnlineup_8/master.m3u8",
+            "152.32.229.52:5050/4gtv-live017/index.m3u8",
+            "livestream.pbskids.org/out/v1/1e3d77b418ad4a819b3f4c80ac0373b5/est.m3u8",
+            "amg02333-pbs-amg02333c6-firetv-us-4236.playouts.now.amagi.tv/playlist.m3u8",
+            "youtube.com/@FRANCE24English/live",
+            "youtube.com/@DreamWorksTV/live",
+            "youtube.com/@DreamWorksTV/videos",
+            "youtube.com/@PeacockKids/live",
+            "youtube.com/@PeacockKids/videos",
+            "youtube.com/@DreamWorksJR/live",
+            "youtube.com/@DreamWorksJR/videos"
+        )
+        private val RETIRED_EMPTY_KIDS_CHANNEL_NAMES = setOf(
+            "梦工厂动画（直连）",
+            "PBS Retro 经典动画",
+            "Peacock Kids 梦工厂精选",
+            "DreamWorks JR 梦工厂幼儿"
+        )
         const val GROUP_CCTV = "央视"; const val GROUP_SATELLITE = "卫视"; const val GROUP_DIGITAL = "数字"
         const val DEFAULT_STREAM_GROUP = "默认频道"; const val DEFAULT_WEB_GROUP = "网页直播"; const val DEFAULT_AUTO_REFRESH_MINUTES = 360
         private val BUILTIN_IPTV_GROUPS = setOf(GROUP_CCTV, GROUP_SATELLITE, GROUP_DIGITAL)

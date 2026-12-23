@@ -80,6 +80,7 @@ class WebViewController(
     @Volatile private var webRenderMode: WebRenderMode = loadInitialWebRenderMode(prefs)
     @Volatile private var isWebEnginePaused: Boolean = false
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
+    @Volatile private var retriedYoutubeVideosFallbackForSession: Boolean = false
     @Volatile private var sniffingEnabled: Boolean = false
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
     @Volatile private var activeVideoObjectFit: String = "contain"
@@ -211,11 +212,21 @@ class WebViewController(
             override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, errorResponse: WebResourceResponse?) {
                 super.onReceivedHttpError(view, request, errorResponse)
                 val status = errorResponse?.statusCode ?: return
+                val failedUrl = request?.url?.toString().orEmpty()
                 if (request?.isForMainFrame == true &&
                     status >= 400 &&
-                    request.url?.toString().orEmpty() != ABOUT_BLANK &&
+                    failedUrl != ABOUT_BLANK &&
                     !isRawMode
                 ) {
+                    if (status == 404 && !retriedYoutubeVideosFallbackForSession) {
+                        val fallbackUrl = resolveYoutubeLiveFallbackUrl(failedUrl)
+                        if (fallbackUrl != null) {
+                            retriedYoutubeVideosFallbackForSession = true
+                            currentUrl = fallbackUrl
+                            view?.loadUrl(fallbackUrl)
+                            return
+                        }
+                    }
                     cancelPageTimeout()
                     callbacks.onStreamError(activeSessionId, "HTTP $status 网页不可用")
                 }
@@ -263,6 +274,7 @@ class WebViewController(
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
+        retriedYoutubeVideosFallbackForSession = false
         sniffingEnabled = enableStreamSniffing && !isNonSniffablePage(source.url)
         ignoredSniffUrls = ignoredUrls.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
         sniffEmittedForSession.set(false)
@@ -720,6 +732,19 @@ class WebViewController(
                 !isPrevWatch
             if (isYtTabNav) return true
             return targetLower.contains("/live") && !prevLower.contains("/live")
+        }
+
+        fun resolveYoutubeLiveFallbackUrl(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            val lower = trimmed.lowercase()
+            if (!lower.contains("youtube.com/")) return null
+            val withoutQuery = trimmed.substringBefore('?').substringBefore('#')
+            val liveTail = Regex("""/live/?$""", RegexOption.IGNORE_CASE)
+            return if (liveTail.containsMatchIn(withoutQuery)) {
+                withoutQuery.replace(liveTail, "/videos")
+            } else {
+                null
+            }
         }
 
         private val YOUTUBE_BLOAT_PATHS = listOf(

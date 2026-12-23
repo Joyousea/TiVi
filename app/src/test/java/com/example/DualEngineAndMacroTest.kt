@@ -450,5 +450,83 @@ class DualEngineAndMacroTest {
                 "https://www.youtube.com/watch?v=sameId&t=10"
             )
         )
+
+        assertEquals(
+            "https://www.youtube.com/@DreamworksTVWorld/videos",
+            WebViewController.resolveYoutubeLiveFallbackUrl("https://www.youtube.com/@DreamworksTVWorld/live")
+        )
+        assertEquals(
+            "https://www.youtube.com/@France24_en/videos",
+            WebViewController.resolveYoutubeLiveFallbackUrl("https://www.youtube.com/@France24_en/live?feature=share")
+        )
+        org.junit.Assert.assertNull(
+            WebViewController.resolveYoutubeLiveFallbackUrl("https://www.youtube.com/watch?v=abc123")
+        )
+        org.junit.Assert.assertNull(
+            WebViewController.resolveYoutubeLiveFallbackUrl("https://example.com/channel/live")
+        )
+    }
+
+    @Test
+    fun `YouTubeStreamResolver parses live currentVideoEndpoint, CJK handles, InnerTube HLS, and scopes groups`() {
+        assertTrue(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_NEWS))
+        assertTrue(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_KIDS))
+        assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_HK_TW))
+        assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.OFFICIAL_WEB_GROUP))
+        assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_LOCAL))
+        assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_INTERNATIONAL))
+
+        val encoded = com.example.player.YouTubeStreamResolver.encodeYouTubeUrl("https://www.youtube.com/@年代新聞CH50/live")
+        assertTrue(encoded.startsWith("https://www.youtube.com/@"))
+        assertTrue(encoded.endsWith("/live"))
+        assertFalse(encoded.contains("年代"))
+
+        assertEquals(
+            "gCNeDWCI0vo",
+            com.example.player.YouTubeStreamResolver.extractDirectVideoId("https://www.youtube.com/watch?v=gCNeDWCI0vo&t=12")
+        )
+        assertEquals(
+            "fbAJ-UHxow4",
+            com.example.player.YouTubeStreamResolver.extractDirectVideoId("https://www.youtube-nocookie.com/embed/fbAJ-UHxow4?autoplay=1")
+        )
+        assertEquals(
+            "LuKwFajn37U",
+            com.example.player.YouTubeStreamResolver.extractDirectVideoId("https://youtu.be/LuKwFajn37U?si=abc")
+        )
+
+        val liveHtml = """
+            <script>var ytInitialData = {"currentVideoEndpoint":{"clickTrackingParams":"X","commandMetadata":{"webCommandMetadata":{"url":"/watch?v=gCNeDWCI0vo","webPageType":"WEB_PAGE_TYPE_WATCH"}}}};</script>
+        """.trimIndent()
+        val parsedLive = com.example.player.YouTubeStreamResolver.extractVideoIdFromHtml(liveHtml)
+        assertEquals("gCNeDWCI0vo", parsedLive?.videoId)
+        assertEquals(true, parsedLive?.isLive)
+        assertEquals("currentVideoEndpoint", parsedLive?.source)
+
+        val vodHtml = """
+            <script>var ytInitialData = {"gridVideoRenderer":{"videoId":"Y_6UP2Wuvbs","title":{}}};</script>
+        """.trimIndent()
+        val parsedVod = com.example.player.YouTubeStreamResolver.extractVideoIdFromHtml(vodHtml)
+        assertEquals("Y_6UP2Wuvbs", parsedVod?.videoId)
+        assertEquals(false, parsedVod?.isLive)
+
+        val okInnerTube = """
+            {"playabilityStatus":{"status":"OK"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8"}}
+        """.trimIndent()
+        assertEquals(
+            "https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8",
+            com.example.player.YouTubeStreamResolver.extractHlsManifestFromInnerTubeJson(okInnerTube)
+        )
+
+        val botInnerTube = """
+            {"playabilityStatus":{"status":"LOGIN_REQUIRED","reason":"Sign in to confirm you're not a bot"}}
+        """.trimIndent()
+        org.junit.Assert.assertNull(
+            com.example.player.YouTubeStreamResolver.extractHlsManifestFromInnerTubeJson(botInnerTube)
+        )
+
+        assertEquals(
+            "https://www.youtube-nocookie.com/embed/gCNeDWCI0vo?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3",
+            com.example.player.YouTubeStreamResolver.buildEmbedUrl("gCNeDWCI0vo")
+        )
     }
 }

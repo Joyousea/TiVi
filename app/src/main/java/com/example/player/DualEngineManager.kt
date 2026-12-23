@@ -70,6 +70,8 @@ class DualEngineManager(
     private var activeTakeoverWebUrl: String? = null
     private var activeTakeoverSniffedUrl: String? = null
     private var activeTakeoverHeaders: Map<String, String> = emptyMap()
+    private val youtubeResolver = YouTubeStreamResolver()
+    private var pendingYoutubeWatchFallback: Pair<Int, String>? = null
     private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
     private val blacklistedSniffUrlsByPage = ConcurrentHashMap<String, MutableSet<String>>()
     private val prewarmedHostsMs = ConcurrentHashMap<String, Long>()
@@ -309,6 +311,68 @@ class DualEngineManager(
                 exoController.play(sessionId, source)
             }
             EngineType.WEB -> {
+                if (isNewsOrKidsGroup(channel.group) &&
+                    YouTubeStreamResolver.isYouTubeUrl(source.url) &&
+                    !webController.isRawMode &&
+                    !skipSniffCache
+                ) {
+                    listener.onOsdNotice("正在解析 YouTube 直播流…")
+                    scope.launch {
+                        val resolved = youtubeResolver.resolve(source.url)
+                        runOnMainImmediate {
+                            if (sessionId != currentSessionId) return@runOnMainImmediate
+                            val activeCh = currentChannel ?: return@runOnMainImmediate
+                            if (resolved == null) {
+                                val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
+                                webController.load(
+                                    sessionId = sessionId,
+                                    source = source,
+                                    enableStreamSniffing = false,
+                                    ignoredUrls = ignored
+                                )
+                                return@runOnMainImmediate
+                            }
+                            if (!resolved.hlsManifestUrl.isNullOrBlank()) {
+                                activeTakeoverWebSourceIndex = sourceIndex
+                                activeTakeoverWebUrl = source.url
+                                activeTakeoverSniffedUrl = resolved.hlsManifestUrl
+                                activeTakeoverHeaders = mapOf(
+                                    "User-Agent" to ExoPlayerController.DEFAULT_BROWSER_UA,
+                                    "Referer" to "https://www.youtube.com/"
+                                )
+                                currentEngineType = EngineType.EXO
+                                silenceAndStopBothEngines()
+                                listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
+                                listener.onLoadingChanged(true)
+                                listener.onOsdNotice("已转原生高清直连")
+                                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+                                exoController.play(
+                                    sessionId = sessionId,
+                                    source = StreamSource(
+                                        url = resolved.hlsManifestUrl,
+                                        engine = EngineType.EXO,
+                                        userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
+                                        referer = "https://www.youtube.com/",
+                                        label = source.label
+                                    ),
+                                    extraHeaders = activeTakeoverHeaders
+                                )
+                            } else {
+                                pendingYoutubeWatchFallback = sourceIndex to resolved.watchUrl
+                                webController.load(
+                                    sessionId = sessionId,
+                                    source = source.copy(
+                                        url = resolved.embedUrl,
+                                        referer = "https://www.youtube.com/"
+                                    ),
+                                    enableStreamSniffing = false,
+                                    ignoredUrls = emptySet()
+                                )
+                            }
+                        }
+                    }
+                    return
+                }
                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
                 webController.load(
                     sessionId = sessionId,
@@ -423,6 +487,26 @@ class DualEngineManager(
             return
         }
 
+        val watchFallback = pendingYoutubeWatchFallback
+        if (watchFallback != null && watchFallback.first == currentSourceIndex && currentEngineType == EngineType.WEB) {
+            pendingYoutubeWatchFallback = null
+            val watchUrl = watchFallback.second
+            val source = channel.sources.getOrNull(watchFallback.first)
+            if (source != null) {
+                val nextSession = sessionCounter.incrementAndGet()
+                currentSessionId = nextSession
+                listener.onLoadingChanged(true)
+                listener.onOsdNotice("切换 YouTube 标准播放模式")
+                webController.load(
+                    sessionId = nextSession,
+                    source = source.copy(url = watchUrl, referer = "https://www.youtube.com/"),
+                    enableStreamSniffing = false,
+                    ignoredUrls = emptySet()
+                )
+                return
+            }
+        }
+
         val nextIndex = findNextBackupSourceIndex(channel.sources.size)
         if (nextIndex != null) {
             startSourceInternal(nextIndex)
@@ -453,6 +537,7 @@ class DualEngineManager(
         activeTakeoverWebUrl = null
         activeTakeoverSniffedUrl = null
         activeTakeoverHeaders = emptyMap()
+        pendingYoutubeWatchFallback = null
     }
 
     private fun prewarmDnsForChannel(channel: Channel) {
@@ -605,6 +690,10 @@ class DualEngineManager(
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
         private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L
         private const val DNS_PREWARM_TTL_MS = 5L * 60L * 1000L
+
+        fun isNewsOrKidsGroup(group: String): Boolean {
+            return group == Repository.GROUP_NEWS || group == Repository.GROUP_KIDS
+        }
         private val HK_TW_NEWS_DOMAINS = listOf(
             "tvbs.com.tw",
             "ebc.net.tw",
