@@ -359,6 +359,17 @@ class DualEngineManager(
                                     extraHeaders = activeTakeoverHeaders
                                 )
                             } else {
+                                val nonYtBackupIdx = findNextNonYouTubeBackupSourceIndex(activeCh.sources)
+                                if (youtubeResolver.isBotBlocked() && nonYtBackupIdx != null) {
+                                    listener.onOsdNotice("YouTube 受限，已直切备用源")
+                                    startSourceInternal(nonYtBackupIdx)
+                                    return@runOnMainImmediate
+                                }
+                                if (youtubeResolver.isBotBlocked() &&
+                                    tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)
+                                ) {
+                                    return@runOnMainImmediate
+                                }
                                 // Load first-party watch page directly to avoid Error 150/152/153 embed blocks in WebView
                                 pendingYoutubeWatchFallback = null
                                 webController.load(
@@ -509,15 +520,60 @@ class DualEngineManager(
             }
         }
 
+        val currentUrl = channel.sources.getOrNull(currentSourceIndex)?.url.orEmpty()
+        val isYtAuthFail = reason.contains("需验证登录") || reason.contains("bot", ignoreCase = true)
+        if (isYtAuthFail && currentEngineType == EngineType.WEB &&
+            activeTakeoverSniffedUrl == null &&
+            tryStartDirectHlsFallback(channel, currentSourceIndex, currentUrl, sessionCounter.incrementAndGet())
+        ) {
+            return
+        }
+
         val nextIndex = findNextBackupSourceIndex(channel.sources.size)
         if (nextIndex != null) {
             startSourceInternal(nextIndex)
             listener.onOsdNotice("已自动切换至线路 ${nextIndex + 1}")
+        } else if (currentEngineType == EngineType.WEB &&
+            activeTakeoverSniffedUrl == null &&
+            tryStartDirectHlsFallback(channel, currentSourceIndex, currentUrl, sessionCounter.incrementAndGet())
+        ) {
+            return
         } else {
             silenceAndStopBothEngines()
             listener.onLoadingChanged(false)
             listener.onPlaybackError(channel, reason)
         }
+    }
+
+    private fun tryStartDirectHlsFallback(
+        channel: Channel,
+        sourceIndex: Int,
+        youtubeUrl: String,
+        targetSessionId: Long
+    ): Boolean {
+        val fallback = findDirectHlsFallback(youtubeUrl) ?: return false
+        currentSessionId = targetSessionId
+        activeTakeoverWebSourceIndex = sourceIndex
+        activeTakeoverWebUrl = youtubeUrl
+        activeTakeoverSniffedUrl = fallback.url
+        activeTakeoverHeaders = fallback.headers
+        currentEngineType = EngineType.EXO
+        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
+        listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
+        listener.onLoadingChanged(true)
+        listener.onOsdNotice("YouTube 受限，已自动切直连高清")
+        exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+        exoController.play(
+            sessionId = targetSessionId,
+            source = StreamSource(
+                url = fallback.url,
+                engine = EngineType.EXO,
+                referer = fallback.headers["Referer"].orEmpty(),
+                label = "直连高清"
+            ),
+            extraHeaders = fallback.headers
+        )
+        return true
     }
 
     private fun getValidCachedSniff(webUrl: String): CachedSniffedStream? {
@@ -602,6 +658,17 @@ class DualEngineManager(
         for (offset in 1 until totalSources) {
             val candidate = (currentSourceIndex + offset) % totalSources
             if (!attemptedIndices.contains(candidate)) return candidate
+        }
+        return null
+    }
+
+    private fun findNextNonYouTubeBackupSourceIndex(sources: List<StreamSource>): Int? {
+        if (sources.size <= 1) return null
+        for (offset in 1 until sources.size) {
+            val candidate = (currentSourceIndex + offset) % sources.size
+            if (!attemptedIndices.contains(candidate) && !YouTubeStreamResolver.isYouTubeUrl(sources[candidate].url)) {
+                return candidate
+            }
         }
         return null
     }
@@ -698,6 +765,43 @@ class DualEngineManager(
         fun isNewsOrKidsGroup(group: String): Boolean {
             return group == Repository.GROUP_NEWS || group == Repository.GROUP_KIDS
         }
+
+        internal data class DirectHlsFallback(
+            val url: String,
+            val headers: Map<String, String> = emptyMap()
+        )
+
+        internal fun findDirectHlsFallback(youtubeUrl: String): DirectHlsFallback? {
+            val lower = youtubeUrl.lowercase()
+            if (!YouTubeStreamResolver.isYouTubeUrl(youtubeUrl)) return null
+            return YOUTUBE_DIRECT_HLS_FALLBACKS.entries.firstOrNull { (handle, _) ->
+                lower.contains(handle)
+            }?.value
+        }
+
+        private val YOUTUBE_DIRECT_HLS_FALLBACKS: Map<String, DirectHlsFallback> = mapOf(
+            "@aljazeeraenglish" to DirectHlsFallback(
+                url = "https://live-hls-apps-aje-fa.getaj.net/AJE/index.m3u8",
+                headers = mapOf("Referer" to "https://www.aljazeera.com/")
+            ),
+            "@dwnews" to DirectHlsFallback("https://dwamdstream102.akamaized.net/hls/live/2015525/dwstream102/master.m3u8"),
+            "@france24_en" to DirectHlsFallback("https://live.france24.com/hls/live/2037218/F24_EN_HI_HLS/master_5000.m3u8"),
+            "@skynews" to DirectHlsFallback("https://dash4.antik.sk/live/test_skynews/playlist.m3u8"),
+            "@abcnews" to DirectHlsFallback("https://abcnews-livestreams.akamaized.net/out/v1/42a9b78d0a1f4b6599bbdfb1ae512bc4/abcn-live-01-cmaf-manifest/abcn-live-01-index.m3u8"),
+            "@cbsnews" to DirectHlsFallback("https://jmp2.uk/plu-6350fdd266e9ea0007bedec5.m3u8"),
+            "@nbcnews" to DirectHlsFallback("https://d1si3n1st4nkgb.cloudfront.net/10502/88896001/hls/master.m3u8?ads.xumo_channelId=88896001"),
+            "@nhkworldjapan" to DirectHlsFallback("https://cdn.pishow.tv/ott/live/455/master.m3u8"),
+            "@channelnewsasia" to DirectHlsFallback("https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8"),
+            "@euronews" to DirectHlsFallback("https://jmp2.uk/plu-61de96114757070008d33cae.m3u8"),
+            "@tvbsnews01" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4005/playlist.m3u8"),
+            "@nickjr" to DirectHlsFallback("https://jmp2.uk/plu-5ca6748a37b88b269472dad9.m3u8"),
+            "@cartoonnetwork" to DirectHlsFallback("https://cdn4.skygo.mn/live/disk1/Cartoon_Network/HLSv3-FTA/Cartoon_Network.m3u8"),
+            "@nickelodeon" to DirectHlsFallback("https://jmp2.uk/plu-5ca673e0d0bd6c2689c94ce3.m3u8"),
+            "@pbskids" to DirectHlsFallback("https://livestream.pbskids.org/out/v1/14507d931bbe48a69287e4850e53443c/est.m3u8"),
+            "@moonbugkids" to DirectHlsFallback("https://moonbug-rokuus.amagi.tv/playlist.m3u8"),
+            "@supersimplesongs" to DirectHlsFallback("https://janson-supersimplesongs-1-us.roku.wurl.tv/playlist.m3u8"),
+            "@peppapigofficial" to DirectHlsFallback("https://jmp2.uk/plu-5d14fb6c84dd37df3b4290c5.m3u8")
+        )
         private val HK_TW_NEWS_DOMAINS = listOf(
             "tvbs.com.tw",
             "ebc.net.tw",

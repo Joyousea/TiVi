@@ -480,6 +480,21 @@ class DualEngineAndMacroTest {
         assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.OFFICIAL_WEB_GROUP))
         assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_LOCAL))
         assertFalse(DualEngineManager.isNewsOrKidsGroup(Repository.GROUP_INTERNATIONAL))
+        assertEquals(
+            "https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8",
+            DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@channelnewsasia/live")?.url
+        )
+        assertEquals(
+            "https://jmp2.uk/plu-5d14fb6c84dd37df3b4290c5.m3u8",
+            DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@PeppaPigOfficial/live")?.url
+        )
+        assertEquals(
+            "http://38.64.72.148/hls/modn/list/4005/playlist.m3u8",
+            DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@TVBSNEWS01/live")?.url
+        )
+        org.junit.Assert.assertNull(
+            DualEngineManager.findDirectHlsFallback("https://example.com/@channelnewsasia/live")
+        )
 
         val encoded = com.example.player.YouTubeStreamResolver.encodeYouTubeUrl("https://www.youtube.com/@年代新聞CH50/live")
         assertTrue(encoded.startsWith("https://www.youtube.com/@"))

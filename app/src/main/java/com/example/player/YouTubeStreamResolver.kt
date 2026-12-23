@@ -50,6 +50,8 @@ class YouTubeStreamResolver(
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     @Volatile private var botBlockedUntilMs: Long = 0L
 
+    fun isBotBlocked(): Boolean = System.currentTimeMillis() < botBlockedUntilMs
+
     suspend fun resolve(rawUrl: String): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
         if (!isYouTubeUrl(trimmed)) return@withContext null
