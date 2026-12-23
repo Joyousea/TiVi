@@ -7,7 +7,7 @@
     android:clickable="true"
     android:focusable="true"
     android:gravity="center_vertical"
-    android:minHeight="60dp"
+    android:minHeight="64dp"
     android:nextFocusLeft="@+id/rvGroups"
     android:orientation="horizontal"
     android:paddingStart="8dp"
@@ -17,7 +17,7 @@
     <View
         android:id="@+id/activeIndicator"
         android:layout_width="3dp"
-        android:layout_height="26dp"
+        android:layout_height="30dp"
         android:layout_marginEnd="7dp"
         android:background="@drawable/bg_active_indicator"
         android:visibility="invisible" />
@@ -36,8 +36,8 @@
 
     <TextView
         android:id="@+id/tvChannelLogo"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
         android:layout_marginStart="8dp"
         android:background="@drawable/bg_logo_badge"
         android:fontFamily="@font/inter"
@@ -86,7 +86,7 @@
 
             <TextView
                 android:id="@+id/tvChannelEngine"
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:duplicateParentState="true"
                 android:ellipsize="end"
@@ -95,6 +95,17 @@
                 android:textColor="@color/selector_tv_item_text_secondary"
                 android:textSize="11.5sp" />
         </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/pbChannelMiniProgress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="3dp"
+            android:layout_marginTop="4dp"
+            android:max="100"
+            android:progress="0"
+            android:progressDrawable="@drawable/bg_progress_epg_mini"
+            android:visibility="gone" />
     </LinearLayout>
 
     <TextView

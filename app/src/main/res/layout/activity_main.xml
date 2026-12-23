@@ -93,6 +93,27 @@
         </LinearLayout>
     </FrameLayout>
 
+    <!-- Subtle Ambient Cinema Scrims (Synced with floating Liquid Glass HUD) -->
+    <View
+        android:id="@+id/hudScrimTop"
+        android:layout_width="match_parent"
+        android:layout_height="156dp"
+        android:layout_gravity="top"
+        android:background="@drawable/bg_hud_scrim_top"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
+
+    <View
+        android:id="@+id/hudScrimBottom"
+        android:layout_width="match_parent"
+        android:layout_height="220dp"
+        android:layout_gravity="bottom"
+        android:background="@drawable/bg_hud_scrim_bottom"
+        android:clickable="false"
+        android:focusable="false"
+        android:visibility="gone" />
+
     <!-- TV Overscan + Edge-to-Edge Safe Overlay Container (28dp minimum margin) -->
     <FrameLayout
         android:id="@+id/overlaySafeAreaContainer"
@@ -341,7 +362,7 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
-        <!-- Left Apple TV Liquid Glass Dual-Column Guide Drawer (Hidden by Default) -->
+        <!-- Dual-Mode Restrained Compact Phone / APTV Guide Drawer (Hidden by Default) -->
         <LinearLayout
             android:id="@+id/drawerPanel"
             android:layout_width="496dp"
@@ -352,120 +373,146 @@
             android:elevation="14dp"
             android:focusable="false"
             android:orientation="vertical"
-            android:padding="18dp"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="14dp"
             android:visibility="gone">
 
+            <!-- Brand Title Row (Shown on TV/Tablet, hidden on compact phones to maximize list area) -->
             <LinearLayout
+                android:id="@+id/drawerHeaderRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingBottom="12dp">
+                android:paddingBottom="10dp">
 
                 <View
-                    android:layout_width="8dp"
-                    android:layout_height="8dp"
-                    android:layout_marginEnd="10dp"
+                    android:layout_width="7dp"
+                    android:layout_height="7dp"
+                    android:layout_marginEnd="9dp"
                     android:background="@drawable/bg_live_red_dot" />
 
-                <LinearLayout
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="@font/inter"
+                    android:letterSpacing="-0.02"
+                    android:text="@string/app_name"
+                    android:textColor="@color/white"
+                    android:textSize="18sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvDrawerSubtitle"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
                     android:layout_weight="1"
-                    android:orientation="vertical">
+                    android:ellipsize="end"
+                    android:fontFamily="@font/inter"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="end"
+                    android:maxLines="1"
+                    android:text="直播频道指南"
+                    android:textColor="@color/tivi_text_muted"
+                    android:textSize="11.5sp" />
+            </LinearLayout>
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
+            <!-- Unified Search + View Toggle + Manage Toolbar (Single compact header on phones) -->
+            <LinearLayout
+                android:id="@+id/drawerSearchRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:id="@+id/searchPillContainer"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_search_pill"
+                    android:focusable="false"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="2dp">
+
+                    <ImageView
+                        android:layout_width="16dp"
+                        android:layout_height="16dp"
+                        android:contentDescription="@null"
+                        android:src="@drawable/ic_apple_search" />
+
+                    <EditText
+                        android:id="@+id/etChannelSearch"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginStart="7dp"
+                        android:layout_weight="1"
+                        android:background="@android:color/transparent"
+                        android:focusable="true"
+                        android:focusableInTouchMode="true"
                         android:fontFamily="@font/inter"
-                        android:letterSpacing="-0.02"
-                        android:text="@string/app_name"
+                        android:hint="搜索频道或当前节目..."
+                        android:imeOptions="actionDone"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:maxLines="1"
+                        android:singleLine="true"
                         android:textColor="@color/white"
-                        android:textSize="19sp"
-                        android:textStyle="bold" />
+                        android:textColorHint="@color/tivi_text_muted"
+                        android:textSize="13sp" />
 
-                    <TextView
-                        android:id="@+id/tvDrawerSubtitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:fontFamily="@font/inter"
-                        android:fontFeatureSettings="tnum"
-                        android:text="直播频道指南"
-                        android:textColor="@color/tivi_text_muted"
-                        android:textSize="11.5sp" />
+                    <ImageButton
+                        android:id="@+id/btnClearSearch"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:contentDescription="清空搜索"
+                        android:padding="15dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_apple_close"
+                        android:visibility="gone" />
                 </LinearLayout>
+
+                <ImageButton
+                    android:id="@+id/btnToggleViewMode"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_hud_circle_btn"
+                    android:contentDescription="切换卡片/列表视图"
+                    android:focusable="true"
+                    android:padding="14dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_aptv_list" />
 
                 <Button
                     android:id="@+id/btnDrawerManage"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
                     android:background="@drawable/bg_focus_button_primary"
                     android:focusable="true"
                     android:fontFamily="@font/inter"
+                    android:maxLines="1"
                     android:minHeight="48dp"
-                    android:paddingHorizontal="18dp"
+                    android:minWidth="48dp"
+                    android:paddingHorizontal="14dp"
                     android:text="控制中心"
                     android:textAllCaps="false"
                     android:textColor="@color/white"
-                    android:textSize="13sp"
+                    android:textSize="12.5sp"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Instant Apple-Style Search Pill (Never steals initial D-pad focus) -->
-            <LinearLayout
-                android:id="@+id/searchPillContainer"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginBottom="12dp"
-                android:background="@drawable/bg_search_pill"
-                android:focusable="false"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="4dp">
-
-                <ImageView
-                    android:layout_width="17dp"
-                    android:layout_height="17dp"
-                    android:contentDescription="@null"
-                    android:src="@drawable/ic_apple_search" />
-
-                <EditText
-                    android:id="@+id/etChannelSearch"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:background="@android:color/transparent"
-                    android:focusable="true"
-                    android:focusableInTouchMode="true"
-                    android:fontFamily="@font/inter"
-                    android:hint="搜索频道名称..."
-                    android:imeOptions="actionDone"
-                    android:importantForAutofill="no"
-                    android:inputType="text"
-                    android:maxLines="1"
-                    android:singleLine="true"
-                    android:textColor="@color/white"
-                    android:textColorHint="@color/tivi_text_muted"
-                    android:textSize="13.5sp" />
-
-                <ImageButton
-                    android:id="@+id/btnClearSearch"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:background="?attr/selectableItemBackgroundBorderless"
-                    android:contentDescription="清空搜索"
-                    android:padding="14dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_apple_close"
-                    android:visibility="gone" />
-            </LinearLayout>
-
             <View
+                android:id="@+id/drawerDividerTop"
                 android:layout_width="match_parent"
                 android:layout_height="0.75dp"
-                android:layout_marginBottom="10dp"
+                android:layout_marginBottom="8dp"
                 android:background="@color/tivi_divider" />
 
             <LinearLayout
@@ -477,16 +524,17 @@
 
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/rvGroups"
-                    android:layout_width="156dp"
+                    android:layout_width="136dp"
                     android:layout_height="match_parent"
                     android:clipToPadding="false"
                     android:descendantFocusability="afterDescendants"
                     android:nextFocusRight="@id/rvChannels" />
 
                 <View
+                    android:id="@+id/drawerRailDivider"
                     android:layout_width="0.75dp"
                     android:layout_height="match_parent"
-                    android:layout_marginHorizontal="10dp"
+                    android:layout_marginHorizontal="8dp"
                     android:background="@color/tivi_divider" />
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -500,140 +548,183 @@
             </LinearLayout>
 
             <View
+                android:id="@+id/drawerDividerBottom"
                 android:layout_width="match_parent"
                 android:layout_height="0.75dp"
-                android:layout_marginTop="10dp"
-                android:layout_marginBottom="8dp"
+                android:layout_marginTop="8dp"
+                android:layout_marginBottom="6dp"
                 android:background="@color/tivi_divider" />
 
             <TextView
+                android:id="@+id/tvDrawerFooterHint"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:fontFamily="@font/inter"
                 android:gravity="center"
                 android:maxLines="1"
-                android:text="轻点呼出控制  ·  双击打开指南  ·  长按收藏  ·  左滑切线"
+                android:text="轻点左侧展开频道  ·  右滑/双击指南  ·  长按收藏  ·  左滑切线"
                 android:textColor="@color/tivi_text_muted"
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Bottom-Left Apple TV Liquid Glass Now Playing OSD Bar -->
+        <!-- Bottom-Left UHF-Class Apple Liquid Glass Now Playing Deck -->
         <LinearLayout
             android:id="@+id/osdContainer"
-            android:layout_width="500dp"
+            android:layout_width="536dp"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:background="@drawable/bg_osd_card"
             android:clipChildren="true"
             android:clipToPadding="true"
             android:elevation="12dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="18dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="18dp"
             android:paddingTop="14dp"
-            android:paddingEnd="10dp"
-            android:paddingBottom="14dp"
+            android:paddingBottom="10dp"
             android:visibility="gone">
 
-            <TextView
-                android:id="@+id/tvOsdNumber"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:fontFamily="@font/inter"
-                android:fontFeatureSettings="tnum"
-                android:letterSpacing="-0.03"
-                android:maxLines="1"
-                android:minWidth="52dp"
-                android:text="001"
-                android:textColor="@color/white"
-                android:textSize="27sp"
-                android:textStyle="bold" />
-
-            <View
-                android:layout_width="0.75dp"
-                android:layout_height="36dp"
-                android:layout_marginStart="10dp"
-                android:background="@color/tivi_divider" />
-
-            <TextView
-                android:id="@+id/tvOsdLogo"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="12dp"
-                android:background="@drawable/bg_logo_badge"
-                android:fontFamily="@font/inter"
-                android:gravity="center"
-                android:letterSpacing="-0.03"
-                android:text="TV"
-                android:textColor="@color/white"
-                android:textSize="15sp"
-                android:textStyle="bold" />
-
             <LinearLayout
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="14dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tvOsdChannelName"
-                    android:layout_width="match_parent"
+                    android:id="@+id/tvOsdNumber"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
                     android:fontFamily="@font/inter"
-                    android:letterSpacing="-0.015"
+                    android:fontFeatureSettings="tnum"
+                    android:letterSpacing="-0.03"
                     android:maxLines="1"
+                    android:minWidth="50dp"
+                    android:text="001"
                     android:textColor="@color/white"
-                    android:textSize="18.5sp"
+                    android:textSize="27sp"
+                    android:textStyle="bold" />
+
+                <View
+                    android:layout_width="0.75dp"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="10dp"
+                    android:background="@color/tivi_divider" />
+
+                <TextView
+                    android:id="@+id/tvOsdLogo"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="12dp"
+                    android:background="@drawable/bg_logo_badge"
+                    android:fontFamily="@font/inter"
+                    android:gravity="center"
+                    android:letterSpacing="-0.03"
+                    android:text="TV"
+                    android:textColor="@color/white"
+                    android:textSize="15sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
 
-                    <View
-                        android:layout_width="6dp"
-                        android:layout_height="6dp"
-                        android:layout_marginEnd="6dp"
-                        android:background="@drawable/bg_live_dot" />
-
-                    <TextView
-                        android:id="@+id/tvOsdGroup"
-                        android:layout_width="0dp"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:fontFamily="@font/inter"
-                        android:maxLines="1"
-                        android:textColor="@color/tivi_text_secondary"
-                        android:textSize="12sp" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/tvOsdSourceBadge"
-                        android:layout_width="wrap_content"
+                        <TextView
+                            android:id="@+id/tvOsdChannelName"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFamily="@font/inter"
+                            android:letterSpacing="-0.015"
+                            android:maxLines="1"
+                            android:textColor="@color/white"
+                            android:textSize="18.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvOsdQualityBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_badge_pill"
+                            android:fontFamily="@font/inter"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:paddingHorizontal="8dp"
+                            android:paddingVertical="3dp"
+                            android:textColor="@color/white"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginStart="8dp"
-                        android:background="@drawable/bg_badge_pill"
-                        android:fontFamily="@font/inter"
-                        android:fontFeatureSettings="tnum"
-                        android:maxLines="1"
-                        android:paddingHorizontal="9dp"
-                        android:paddingVertical="3dp"
-                        android:textColor="@color/white"
-                        android:textSize="10.5sp"
-                        android:textStyle="bold" />
+                        android:layout_marginTop="4dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="6dp"
+                            android:layout_height="6dp"
+                            android:layout_marginEnd="6dp"
+                            android:background="@drawable/bg_live_dot" />
+
+                        <TextView
+                            android:id="@+id/tvOsdGroup"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:fontFamily="@font/inter"
+                            android:maxLines="1"
+                            android:textColor="@color/tivi_text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvOsdSourceBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="8dp"
+                            android:background="@drawable/bg_badge_pill"
+                            android:clickable="true"
+                            android:focusable="false"
+                            android:focusableInTouchMode="false"
+                            android:fontFamily="@font/inter"
+                            android:fontFeatureSettings="tnum"
+                            android:foreground="?attr/selectableItemBackgroundBorderless"
+                            android:maxLines="1"
+                            android:paddingHorizontal="10dp"
+                            android:paddingVertical="3dp"
+                            android:textColor="@color/white"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                 </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/tvOsdCurrentProgram"
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="7dp"
+                    android:layout_weight="1"
                     android:ellipsize="end"
                     android:fontFamily="@font/inter"
                     android:maxLines="1"
@@ -641,55 +732,155 @@
                     android:textSize="12.5sp"
                     android:visibility="gone" />
 
-                <ProgressBar
-                    android:id="@+id/pbOsdProgramProgress"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
-                    android:layout_height="4dp"
-                    android:layout_marginTop="6dp"
-                    android:max="100"
-                    android:progress="0"
-                    android:progressDrawable="@drawable/bg_progress_epg"
-                    android:visibility="gone" />
-
                 <TextView
-                    android:id="@+id/tvOsdNextProgram"
-                    android:layout_width="match_parent"
+                    android:id="@+id/tvOsdTimeRemaining"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:ellipsize="end"
+                    android:layout_marginStart="8dp"
                     android:fontFamily="@font/inter"
+                    android:fontFeatureSettings="tnum"
                     android:maxLines="1"
                     android:textColor="@color/tivi_text_muted"
                     android:textSize="11sp"
                     android:visibility="gone" />
-
-                <TextView
-                    android:id="@+id/tvOsdNotice"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="5dp"
-                    android:ellipsize="end"
-                    android:fontFamily="@font/inter"
-                    android:maxLines="1"
-                    android:textColor="@color/tivi_accent_amber"
-                    android:textSize="12sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
             </LinearLayout>
 
-            <ImageButton
-                android:id="@+id/btnOsdFavorite"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="收藏当前频道"
-                android:focusable="false"
-                android:focusableInTouchMode="false"
-                android:padding="13dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_apple_star_outline" />
+            <ProgressBar
+                android:id="@+id/pbOsdProgramProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="6dp"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/bg_progress_epg"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvOsdNextProgram"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:textColor="@color/tivi_text_muted"
+                android:textSize="11sp"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/tvOsdNotice"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="5dp"
+                android:ellipsize="end"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:textColor="@color/tivi_accent_amber"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0.75dp"
+                android:layout_marginTop="10dp"
+                android:background="@color/tivi_divider" />
+
+            <!-- Inline UHF-Class Quick Playback Controls Strip -->
+            <LinearLayout
+                android:id="@+id/osdActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageButton
+                    android:id="@+id/btnOsdPrev"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="上一频道"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_apple_prev" />
+
+                <ImageButton
+                    android:id="@+id/btnOsdNext"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="下一频道"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_apple_next" />
+
+                <ImageButton
+                    android:id="@+id/btnOsdReload"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="重载当前流"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="14dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_apple_reload" />
+
+                <ImageButton
+                    android:id="@+id/btnOsdMute"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="静音切换"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="14dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_apple_volume_on" />
+
+                <View
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <Button
+                    android:id="@+id/btnOsdSources"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_hud_circle_btn"
+                    android:drawablePadding="6dp"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:minWidth="48dp"
+                    android:paddingHorizontal="14dp"
+                    android:text="多线路"
+                    android:textAllCaps="false"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    app:drawableStartCompat="@drawable/ic_apple_layers" />
+
+                <ImageButton
+                    android:id="@+id/btnOsdFavorite"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="收藏当前频道"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_apple_star_outline" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Adaptive Single-Device M3U / TXT Import Sheet Overlay -->
@@ -1287,6 +1478,109 @@
                 </LinearLayout>
             </LinearLayout>
         </ScrollView>
+    </FrameLayout>
+
+    <!-- Full-Screen Dimmed UHF-Style Multi-Source Picker Sheet -->
+    <FrameLayout
+        android:id="@+id/sourcePickerOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/apple_scrim"
+        android:clickable="true"
+        android:focusable="false"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/sourcePickerCard"
+            android:layout_width="420dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_glass_panel"
+            android:clickable="true"
+            android:elevation="18dp"
+            android:focusable="false"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="18dp">
+
+            <View
+                android:layout_width="36dp"
+                android:layout_height="4dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_sheet_grabber" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="12dp">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvSourcePickerTitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:letterSpacing="-0.02"
+                        android:maxLines="1"
+                        android:text="切换直播线路"
+                        android:textColor="@color/white"
+                        android:textSize="18sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvSourcePickerSubtitle"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:maxLines="1"
+                        android:text="选择最稳定清晰的播放线路"
+                        android:textColor="@color/tivi_text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnCloseSourcePicker"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="16dp"
+                    android:text="完成"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0.75dp"
+                android:layout_marginBottom="10dp"
+                android:background="@color/tivi_divider" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvSourcePicker"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:clipToPadding="false"
+                android:descendantFocusability="afterDescendants"
+                android:overScrollMode="ifContentScrolls" />
+        </LinearLayout>
     </FrameLayout>
 
 </FrameLayout>
