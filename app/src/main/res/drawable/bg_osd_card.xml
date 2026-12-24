@@ -7,7 +7,7 @@
                 android:endColor="#EA0E0E11"
                 android:startColor="#DA1E1E22"
                 android:type="linear" />
-            <corners android:radius="26dp" />
+            <corners android:radius="16dp" />
             <stroke
                 android:width="0.75dp"
                 android:color="#33FFFFFF" />
@@ -24,7 +24,7 @@
                 android:endColor="#00FFFFFF"
                 android:startColor="#12FFFFFF"
                 android:type="linear" />
-            <corners android:radius="25dp" />
+            <corners android:radius="15dp" />
         </shape>
     </item>
 </layer-list>

@@ -68,6 +68,13 @@ class GroupAdapter(
                 notifyDataSetChanged()
             }
         }
+    var ultraCompact: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
 
     fun submitList(newItems: List<GroupEntry>, selectedIndex: Int = selectedPosition) {
         items.clear()
@@ -95,24 +102,27 @@ class GroupAdapter(
         val ctx = holder.itemView.context
         val density = ctx.resources.displayMetrics.density
         val compact = compactMode
+        val ultra = ultraCompact
 
         holder.itemView.setBackgroundResource(
-            if (compact) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
+            if (compact || ultra) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val targetBottom = ((if (compact) 2f else 4f) * density).toInt()
+            val targetBottom = ((if (ultra || compact) 2f else 4f) * density).toInt()
             if (lp.bottomMargin != targetBottom) {
                 lp.bottomMargin = targetBottom
                 holder.itemView.layoutParams = lp
             }
         }
-        val padH = ((if (compact) 9f else 14f) * density).toInt()
-        val padV = ((if (compact) 6f else 10f) * density).toInt()
+        val padH = ((if (ultra) 6f else if (compact) 9f else 14f) * density).toInt()
+        val padV = ((if (ultra) 5f else if (compact) 6f else 10f) * density).toInt()
         holder.itemView.setPadding(padH, padV, padH, padV)
         holder.itemView.minimumHeight = (48f * density).toInt()
 
         holder.binding.tvGroupName.text = item.name
-        holder.binding.tvGroupName.textSize = if (compact) 12f else 13.5f
+        holder.binding.tvGroupName.textSize = if (ultra) 11f else if (compact) 12f else 13.5f
+        holder.binding.tvGroupName.gravity = if (ultra) android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START else android.view.Gravity.START
+        holder.binding.tvGroupCount.visibility = if (ultra) View.GONE else View.VISIBLE
         holder.binding.tvGroupCount.text = item.count.toString()
         holder.binding.tvGroupCount.textSize = if (compact) 10.5f else 12f
         (holder.binding.tvGroupCount.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
@@ -175,6 +185,13 @@ class ChannelAdapter(
             }
         }
     var compactMode: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                notifyDataSetChanged()
+            }
+        }
+    var ultraCompact: Boolean = false
         set(value) {
             if (field != value) {
                 field = value
@@ -252,23 +269,24 @@ class ChannelAdapter(
         val isFavorite = channel.id in favoriteChannelIds
         val density = ctx.resources.displayMetrics.density
         val compact = compactMode
+        val ultra = ultraCompact
 
         holder.itemView.setBackgroundResource(
-            if (compact) R.drawable.bg_aptv_card_compact else R.drawable.bg_aptv_card
+            if (compact || ultra) R.drawable.bg_aptv_card_compact else R.drawable.bg_aptv_card
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val m = ((if (compact) 3f else 4f) * density).toInt()
+            val m = ((if (ultra) 2f else if (compact) 3f else 4f) * density).toInt()
             if (lp.leftMargin != m || lp.topMargin != m || lp.rightMargin != m || lp.bottomMargin != m) {
                 lp.setMargins(m, m, m, m)
                 holder.itemView.layoutParams = lp
             }
         }
-        val padH = ((if (compact) 9f else 12f) * density).toInt()
-        val padV = ((if (compact) 7f else 11f) * density).toInt()
+        val padH = ((if (ultra) 7f else if (compact) 9f else 12f) * density).toInt()
+        val padV = ((if (ultra) 6f else if (compact) 7f else 11f) * density).toInt()
         holder.itemView.setPadding(padH, padV, padH, padV)
-        holder.itemView.minimumHeight = ((if (compact) 76f else 104f) * density).toInt()
+        holder.itemView.minimumHeight = ((if (ultra) 62f else if (compact) 76f else 104f) * density).toInt()
 
-        val logoPx = ((if (compact) 28f else 38f) * density).toInt()
+        val logoPx = ((if (ultra) 26f else if (compact) 28f else 38f) * density).toInt()
         holder.binding.tvCardLogo.layoutParams?.let { lp ->
             if (lp.width != logoPx || lp.height != logoPx) {
                 lp.width = logoPx
@@ -276,12 +294,12 @@ class ChannelAdapter(
                 holder.binding.tvCardLogo.layoutParams = lp
             }
         }
-        holder.binding.tvCardLogo.textSize = if (compact) 10.5f else 12.5f
+        holder.binding.tvCardLogo.textSize = if (ultra) 9.5f else if (compact) 10.5f else 12.5f
         holder.binding.tvCardLogo.text = buildLogoMonogram(channel.name)
         holder.binding.tvCardLogo.background = buildBadgeDrawable(
             channel,
             density,
-            if (compact) 8f else 11f,
+            if (ultra) 7f else if (compact) 8f else 11f,
             isPlaying
         )
 
@@ -401,26 +419,27 @@ class ChannelAdapter(
         val isFavorite = channel.id in favoriteChannelIds
         val density = ctx.resources.displayMetrics.density
         val compact = compactMode
+        val ultra = ultraCompact
 
         holder.itemView.setBackgroundResource(
-            if (compact) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
+            if (compact || ultra) R.drawable.bg_drawer_item_compact else R.drawable.bg_focus_item
         )
         (holder.itemView.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val targetBottom = ((if (compact) 2f else 5f) * density).toInt()
+            val targetBottom = ((if (ultra || compact) 2f else 5f) * density).toInt()
             if (lp.bottomMargin != targetBottom) {
                 lp.bottomMargin = targetBottom
                 holder.itemView.layoutParams = lp
             }
         }
-        val padStart = ((if (compact) 5f else 8f) * density).toInt()
-        val padEnd = ((if (compact) 9f else 14f) * density).toInt()
-        val padVert = ((if (compact) 5f else 9f) * density).toInt()
+        val padStart = ((if (ultra) 4f else if (compact) 5f else 8f) * density).toInt()
+        val padEnd = ((if (ultra) 6f else if (compact) 9f else 14f) * density).toInt()
+        val padVert = ((if (ultra) 4f else if (compact) 5f else 9f) * density).toInt()
         holder.itemView.setPaddingRelative(padStart, padVert, padEnd, padVert)
-        holder.itemView.minimumHeight = ((if (compact) 48f else 64f) * density).toInt()
+        holder.itemView.minimumHeight = ((if (ultra || compact) 48f else 64f) * density).toInt()
 
         (holder.binding.activeIndicator.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val indH = ((if (compact) 22f else 30f) * density).toInt()
-            val indEnd = ((if (compact) 5f else 7f) * density).toInt()
+            val indH = ((if (ultra) 18f else if (compact) 22f else 30f) * density).toInt()
+            val indEnd = ((if (ultra) 3f else if (compact) 5f else 7f) * density).toInt()
             if (lp.height != indH || lp.marginEnd != indEnd) {
                 lp.height = indH
                 lp.marginEnd = indEnd
@@ -428,6 +447,7 @@ class ChannelAdapter(
             }
         }
 
+        holder.binding.tvChannelNumber.visibility = if (ultra) View.GONE else View.VISIBLE
         holder.binding.tvChannelNumber.layoutParams?.let { lp ->
             val numW = ((if (compact) 24f else 32f) * density).toInt()
             if (lp.width != numW) {
@@ -442,8 +462,8 @@ class ChannelAdapter(
         )
 
         (holder.binding.tvChannelLogo.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val logoPx = ((if (compact) 32f else 42f) * density).toInt()
-            val logoStart = ((if (compact) 5f else 8f) * density).toInt()
+            val logoPx = ((if (ultra) 26f else if (compact) 32f else 42f) * density).toInt()
+            val logoStart = ((if (ultra) 2f else if (compact) 5f else 8f) * density).toInt()
             if (lp.width != logoPx || lp.height != logoPx || lp.marginStart != logoStart) {
                 lp.width = logoPx
                 lp.height = logoPx
@@ -451,25 +471,25 @@ class ChannelAdapter(
                 holder.binding.tvChannelLogo.layoutParams = lp
             }
         }
-        holder.binding.tvChannelLogo.textSize = if (compact) 11f else 13f
+        holder.binding.tvChannelLogo.textSize = if (ultra) 9.5f else if (compact) 11f else 13f
         holder.binding.tvChannelLogo.text = buildLogoMonogram(channel.name)
         holder.binding.tvChannelLogo.background = buildBadgeDrawable(
             channel,
             density,
-            if (compact) 9f else 12f,
+            if (ultra) 7f else if (compact) 9f else 12f,
             isPlaying
         )
 
         val textParent = holder.binding.tvChannelName.parent as? View
         (textParent?.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val startM = ((if (compact) 8f else 12f) * density).toInt()
+            val startM = ((if (ultra) 6f else if (compact) 8f else 12f) * density).toInt()
             if (lp.marginStart != startM) {
                 lp.marginStart = startM
                 textParent.layoutParams = lp
             }
         }
 
-        holder.binding.tvChannelName.textSize = if (compact) 13f else 14.5f
+        holder.binding.tvChannelName.textSize = if (ultra) 12f else if (compact) 13f else 14.5f
         holder.binding.tvChannelName.text = buildFavoriteLabel(channel.name, isFavorite, ctx)
         holder.binding.tvChannelName.setTextColor(
             ContextCompat.getColorStateList(ctx, R.color.selector_tv_item_text_primary)
@@ -482,7 +502,7 @@ class ChannelAdapter(
             EngineType.EXO -> "高清直连"
             EngineType.AUTO -> "智能双核"
         }
-        holder.binding.tvChannelEngine.textSize = if (compact) 10.5f else 11.5f
+        holder.binding.tvChannelEngine.textSize = if (ultra) 9.5f else if (compact) 10.5f else 11.5f
         if (epgPreview != null) {
             val (programTitle, progress) = epgPreview
             holder.binding.tvChannelEngine.text = if (isPlaying) "正在播放 · $programTitle" else programTitle
@@ -512,7 +532,7 @@ class ChannelAdapter(
         holder.binding.activeIndicator.visibility = if (isPlaying) View.VISIBLE else View.INVISIBLE
         holder.binding.liveDot.visibility = if (isPlaying) View.VISIBLE else View.GONE
 
-        if (channel.sources.size > 1) {
+        if (channel.sources.size > 1 && !ultra) {
             holder.binding.tvMultiSourceBadge.visibility = View.VISIBLE
             holder.binding.tvMultiSourceBadge.text = "${channel.sources.size}线"
             holder.binding.tvMultiSourceBadge.textSize = if (compact) 9.5f else 11f

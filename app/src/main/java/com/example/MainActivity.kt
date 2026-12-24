@@ -724,6 +724,11 @@ class MainActivity : AppCompatActivity() {
             hideOsdImmediate()
             openSourcePickerDialog()
         }
+        binding.osdContainer.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            hideOsdImmediate()
+            openSourcePickerDialog()
+        }
         binding.tvOsdSourceBadge.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             hideOsdImmediate()
@@ -1563,7 +1568,6 @@ class MainActivity : AppCompatActivity() {
         val density = dm.density
         val widthPx = dm.widthPixels
         val widthDp = widthPx / density
-        val heightDp = dm.heightPixels / density
         val compact = isCompactDrawerMode()
         val isLandscape = widthPx >= dm.heightPixels
 
@@ -1571,26 +1575,28 @@ class MainActivity : AppCompatActivity() {
         val railDp: Float
         if (compact) {
             if (isLandscape) {
-                val targetDp = if (isDrawerCardMode) 500f else 396f
-                val maxRatio = if (isDrawerCardMode) 0.68f else 0.56f
-                targetDrawerPx = minOf(dpToPx(targetDp).toInt(), (widthPx * maxRatio).toInt())
-                railDp = 98f
+                targetDrawerPx = (widthPx * 0.27f).toInt().coerceIn(
+                    dpToPx(236f).toInt(),
+                    dpToPx(296f).toInt()
+                )
+                railDp = 76f
             } else {
-                targetDrawerPx = minOf(dpToPx(368f).toInt(), (widthPx * 0.88f).toInt())
-                railDp = 90f
+                targetDrawerPx = minOf(dpToPx(276f).toInt(), (widthPx * 0.72f).toInt())
+                railDp = 76f
             }
         } else {
-            val targetDp = if (isDrawerCardMode) 640f else 500f
-            val maxRatio = if (isDrawerCardMode) 0.84f else 0.80f
-            targetDrawerPx = minOf(dpToPx(targetDp).toInt(), (widthPx * maxRatio).toInt())
-            railDp = if (widthDp >= 1080f && heightDp >= 600f) 140f else 128f
+            targetDrawerPx = (widthPx * 0.26f).toInt().coerceIn(
+                dpToPx(256f).toInt(),
+                dpToPx(340f).toInt()
+            )
+            railDp = if (widthDp >= 1080f) 88f else 82f
         }
 
         val railPx = dpToPx(railDp).toInt()
-        val chromeHorizontalPx = dpToPx(if (compact) 34f else 48f).toInt()
+        val chromeHorizontalPx = dpToPx(if (compact) 18f else 26f).toInt()
         val channelPaneDp = ((targetDrawerPx - railPx - chromeHorizontalPx) / density).coerceAtLeast(120f)
         val spanCount = if (isDrawerCardMode) {
-            if (channelPaneDp < 280f) 1 else 2
+            if (channelPaneDp < 240f) 1 else 2
         } else 1
 
         return DrawerGeometry(targetDrawerPx, railPx, spanCount, compact)
@@ -1599,40 +1605,42 @@ class MainActivity : AppCompatActivity() {
     private fun updateDrawerResponsiveLayout() {
         val geo = computeDrawerGeometry()
         val compact = geo.isCompact
+        val drawerWidthDp = geo.drawerWidthPx / resources.displayMetrics.density
+        val ultra = drawerWidthDp < 345f
         val tv = isTvDevice()
 
         binding.drawerPanel.setBackgroundResource(
-            if (compact) R.drawable.bg_glass_panel_compact else R.drawable.bg_glass_panel
+            if (compact || ultra) R.drawable.bg_glass_panel_compact else R.drawable.bg_glass_panel
         )
-        val padH = dpToPx(if (compact) 10f else 16f).toInt()
-        val padV = dpToPx(if (compact) 7f else 14f).toInt()
+        val padH = dpToPx(if (compact) 6f else 8f).toInt()
+        val padV = dpToPx(if (compact) 6f else 10f).toInt()
         binding.drawerPanel.setPadding(padH, padV, padH, padV)
 
         binding.drawerHeaderRow.visibility = if (compact) View.GONE else View.VISIBLE
-        binding.drawerDividerBottom.visibility = if (compact) View.GONE else View.VISIBLE
-        binding.tvDrawerFooterHint.visibility = if (compact) View.GONE else View.VISIBLE
+        binding.drawerDividerBottom.visibility = if (compact || ultra) View.GONE else View.VISIBLE
+        binding.tvDrawerFooterHint.visibility = if (compact || ultra) View.GONE else View.VISIBLE
         binding.tvDrawerFooterHint.text = if (tv) {
-            "方向键浏览  ·  确认键切台  ·  长按收藏  ·  菜单键控制中心"
+            "方向键选台 · 确认播放 · 长按收藏"
         } else {
-            "轻点左侧展开频道  ·  右滑/双击指南  ·  长按收藏  ·  左滑切线"
+            "轻点左侧展开频道 · 长按收藏 · 左滑切线"
         }
 
         (binding.drawerSearchRow.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val bottomM = dpToPx(if (compact) 5f else 8f).toInt()
+            val bottomM = dpToPx(if (compact || ultra) 4f else 6f).toInt()
             if (lp.bottomMargin != bottomM) {
                 lp.bottomMargin = bottomM
                 binding.drawerSearchRow.layoutParams = lp
             }
         }
         (binding.drawerDividerTop.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val bottomM = dpToPx(if (compact) 5f else 8f).toInt()
+            val bottomM = dpToPx(if (compact || ultra) 4f else 6f).toInt()
             if (lp.bottomMargin != bottomM) {
                 lp.bottomMargin = bottomM
                 binding.drawerDividerTop.layoutParams = lp
             }
         }
         (binding.drawerRailDivider.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
-            val sideM = dpToPx(if (compact) 6f else 8f).toInt()
+            val sideM = dpToPx(if (compact || ultra) 3f else 5f).toInt()
             if (lp.leftMargin != sideM || lp.rightMargin != sideM) {
                 lp.marginStart = sideM
                 lp.marginEnd = sideM
@@ -1640,29 +1648,48 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnDrawerManage.text = if (compact) "管理" else "控制中心"
+        binding.btnDrawerManage.text = "管理"
+        binding.btnDrawerManage.textSize = if (ultra) 11f else 12f
         binding.btnDrawerManage.setBackgroundResource(
-            if (compact) R.drawable.bg_focus_button else R.drawable.bg_focus_button_primary
+            if (compact || ultra) R.drawable.bg_focus_button else R.drawable.bg_focus_button_primary
         )
         binding.btnDrawerManage.setTextColor(
-            if (compact) {
+            if (compact || ultra) {
                 ContextCompat.getColorStateList(this, R.color.selector_apple_button_text)
             } else {
                 ContextCompat.getColorStateList(this, R.color.white)
             }
         )
-        val managePadH = dpToPx(if (compact) 10f else 14f).toInt()
+        val managePadH = dpToPx(if (ultra) 6f else 10f).toInt()
         binding.btnDrawerManage.setPadding(managePadH, 0, managePadH, 0)
+        (binding.btnDrawerManage.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+            val startM = dpToPx(if (ultra) 4f else 6f).toInt()
+            if (lp.marginStart != startM) {
+                lp.marginStart = startM
+                binding.btnDrawerManage.layoutParams = lp
+            }
+        }
+        (binding.btnToggleViewMode.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+            val startM = dpToPx(if (ultra) 4f else 6f).toInt()
+            if (lp.marginStart != startM) {
+                lp.marginStart = startM
+                binding.btnToggleViewMode.layoutParams = lp
+            }
+        }
 
-        binding.etChannelSearch.textSize = if (compact) 12.5f else 13f
-        binding.etChannelSearch.hint = if (compact) {
-            if (allChannels.isNotEmpty()) "共 ${allChannels.size} 台 · 搜频道/节目" else "搜频道/节目"
+        binding.etChannelSearch.textSize = if (ultra) 11.5f else 12.5f
+        binding.etChannelSearch.hint = if (ultra) {
+            "搜频道"
+        } else if (compact) {
+            if (allChannels.isNotEmpty()) "共 ${allChannels.size} 台 · 搜频道" else "搜频道"
         } else {
-            "搜索频道或当前节目..."
+            "搜索频道或节目..."
         }
 
         groupAdapter.compactMode = compact
+        groupAdapter.ultraCompact = ultra
         channelAdapter.compactMode = compact
+        channelAdapter.ultraCompact = ultra
 
         binding.drawerPanel.layoutParams?.let { params ->
             if (params.width != geo.drawerWidthPx) {
@@ -1680,8 +1707,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyDrawerViewMode(scrollToActive: Boolean) {
         val geo = computeDrawerGeometry()
+        val ultra = (geo.drawerWidthPx / resources.displayMetrics.density) < 345f
         groupAdapter.compactMode = geo.isCompact
+        groupAdapter.ultraCompact = ultra
         channelAdapter.compactMode = geo.isCompact
+        channelAdapter.ultraCompact = ultra
         channelAdapter.isCardMode = isDrawerCardMode
         val currentLm = binding.rvChannels.layoutManager
         if (isDrawerCardMode) {
@@ -1720,9 +1750,9 @@ class MainActivity : AppCompatActivity() {
     private fun loadRecentChannelIds() {
         val prefs = getSharedPreferences(UI_PREFS_NAME, Context.MODE_PRIVATE)
         isDrawerCardMode = if (prefs.contains(KEY_DRAWER_CARD_MODE)) {
-            prefs.getBoolean(KEY_DRAWER_CARD_MODE, !isCompactDrawerMode())
+            prefs.getBoolean(KEY_DRAWER_CARD_MODE, false)
         } else {
-            !isCompactDrawerMode()
+            false
         }
         val raw = prefs.getString(KEY_RECENT_CHANNEL_IDS, "").orEmpty()
         recentChannelIds.clear()
@@ -1961,7 +1991,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOsd(channel: Channel, globalIndex: Int, sourceIndex: Int, engineType: EngineType, notice: String? = null) {
         if (isCurrentlyInPip()) return
-        binding.osdContainer.layoutParams.width = minOf(dpToPx(536f).toInt(), (resources.displayMetrics.widthPixels * 0.88f).toInt())
+        binding.osdContainer.layoutParams.width = minOf(dpToPx(204f).toInt(), (resources.displayMetrics.widthPixels * 0.40f).toInt())
         val total = channel.sources.size.coerceAtLeast(1)
         val idx = sourceIndex.coerceIn(0, total - 1)
         binding.tvOsdClock.text = clockFormat.format(Date())
@@ -1973,12 +2003,12 @@ class MainActivity : AppCompatActivity() {
             android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(osdStart, osdEnd)
         ).apply {
-            cornerRadius = 13f * osdDensity
+            cornerRadius = 9f * osdDensity
             setStroke((0.75f * osdDensity).toInt().coerceAtLeast(1), osdStroke)
         }
         binding.tvOsdChannelName.text = channel.name
         binding.tvOsdGroup.text = channel.group
-        binding.tvOsdSourceBadge.text = if (total > 1) "线路 ${idx + 1}/$total ▾" else "线路 1/1 · ${engineType.name}"
+        binding.tvOsdSourceBadge.text = if (total > 1) "${idx + 1}/$total ▾" else engineType.name
         binding.btnOsdSources.text = if (total > 1) "${total}线" else "线路"
         val quality = resolveRealQualityLabel(engineType)
         binding.tvOsdQualityBadge.text = quality.orEmpty()
@@ -1986,17 +2016,17 @@ class MainActivity : AppCompatActivity() {
         updateMuteIconUi()
         updateOsdFavoriteIcon(channel.id in repository.getFavoriteChannelIdsSnapshot())
 
-        val (currentProgram, nextProgram) = repository.getCurrentAndNextProgram(channel)
+        val (currentProgram, _) = repository.getCurrentAndNextProgram(channel)
         if (currentProgram != null) {
             val nowMs = System.currentTimeMillis()
-            binding.tvOsdCurrentProgram.text = "正在播出 · ${currentProgram.title}"
+            binding.tvOsdCurrentProgram.text = currentProgram.title
             binding.tvOsdCurrentProgram.visibility = View.VISIBLE
             val duration = currentProgram.endMs - currentProgram.startMs
             val progress = if (duration > 0L) {
                 (((nowMs - currentProgram.startMs) * 100L) / duration).toInt().coerceIn(0, 100)
             } else 0
             val remainMin = ((currentProgram.endMs - nowMs) / 60_000L).coerceAtLeast(0L)
-            binding.tvOsdTimeRemaining.text = if (remainMin > 0L) "余 ${remainMin} 分钟" else "即将结束"
+            binding.tvOsdTimeRemaining.text = if (remainMin > 0L) "${remainMin}m" else "即将结束"
             binding.tvOsdTimeRemaining.visibility = View.VISIBLE
             binding.pbOsdProgramProgress.progress = progress
             binding.pbOsdProgramProgress.visibility = View.VISIBLE
@@ -2005,12 +2035,7 @@ class MainActivity : AppCompatActivity() {
             binding.tvOsdTimeRemaining.visibility = View.GONE
             binding.pbOsdProgramProgress.visibility = View.GONE
         }
-        if (nextProgram != null) {
-            binding.tvOsdNextProgram.text = "接下来 · ${nextProgram.title}"
-            binding.tvOsdNextProgram.visibility = View.VISIBLE
-        } else {
-            binding.tvOsdNextProgram.visibility = View.GONE
-        }
+        binding.tvOsdNextProgram.visibility = View.GONE
 
         binding.tvOsdNotice.apply {
             text = notice.orEmpty()

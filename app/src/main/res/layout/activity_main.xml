@@ -162,8 +162,8 @@
             android:focusableInTouchMode="false"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="2dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="0dp"
             android:visibility="gone">
 
             <TextView
@@ -172,16 +172,17 @@
                 android:layout_height="wrap_content"
                 android:fontFamily="@font/inter"
                 android:fontFeatureSettings="tnum"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="8dp"
                 android:text="00:00"
                 android:textColor="@color/tivi_text_secondary"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
-                android:background="@color/tivi_divider" />
+                android:layout_height="14dp"
+                android:background="@color/tivi_divider"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/btnQuickChannels"
@@ -200,12 +201,13 @@
                 android:text="频道"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
-                android:textStyle="bold" />
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
+                android:layout_height="14dp"
                 android:background="@color/tivi_divider" />
 
             <Button
@@ -220,16 +222,16 @@
                 android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="9dp"
                 android:text="画面比例"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
+                android:layout_height="14dp"
                 android:background="@color/tivi_divider" />
 
             <Button
@@ -244,16 +246,16 @@
                 android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="9dp"
                 android:text="解码切换"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
+                android:layout_height="14dp"
                 android:background="@color/tivi_divider" />
 
             <Button
@@ -268,16 +270,16 @@
                 android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="9dp"
                 android:text="切线路"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
+                android:layout_height="14dp"
                 android:background="@color/tivi_divider" />
 
             <Button
@@ -292,17 +294,18 @@
                 android:maxLines="1"
                 android:minHeight="48dp"
                 android:minWidth="48dp"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="9dp"
                 android:text="画中画"
                 android:textAllCaps="false"
                 android:textColor="@color/white"
-                android:textSize="12.5sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <View
                 android:layout_width="0.75dp"
-                android:layout_height="18dp"
-                android:background="@color/tivi_divider" />
+                android:layout_height="14dp"
+                android:background="@color/tivi_divider"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/btnQuickManage"
@@ -320,8 +323,9 @@
                 android:text="控制中心"
                 android:textAllCaps="false"
                 android:textColor="@color/tivi_accent_blue_soft"
-                android:textSize="12.5sp"
-                android:textStyle="bold" />
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
         </LinearLayout>
 
         <!-- Top-Right Numeric Jump Glass Card -->
@@ -568,20 +572,24 @@
                 android:textSize="11sp" />
         </LinearLayout>
 
-        <!-- Bottom-Left UHF-Class Apple Liquid Glass Now Playing Deck -->
+        <!-- Bottom-Left Ultra-Compact Mini Now Playing Pill (~1/3 width, ~1/2 height) -->
         <LinearLayout
             android:id="@+id/osdContainer"
-            android:layout_width="536dp"
+            android:layout_width="198dp"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|start"
             android:background="@drawable/bg_osd_card"
+            android:clickable="true"
             android:clipChildren="true"
             android:clipToPadding="true"
             android:elevation="12dp"
+            android:focusable="false"
+            android:focusableInTouchMode="false"
+            android:foreground="?attr/selectableItemBackgroundBorderless"
+            android:minHeight="48dp"
             android:orientation="vertical"
-            android:paddingHorizontal="18dp"
-            android:paddingTop="14dp"
-            android:paddingBottom="10dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="8dp"
             android:visibility="gone">
 
             <LinearLayout
@@ -591,43 +599,22 @@
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tvOsdNumber"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="@font/inter"
-                    android:fontFeatureSettings="tnum"
-                    android:letterSpacing="-0.03"
-                    android:maxLines="1"
-                    android:minWidth="50dp"
-                    android:text="001"
-                    android:textColor="@color/white"
-                    android:textSize="27sp"
-                    android:textStyle="bold" />
-
-                <View
-                    android:layout_width="0.75dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="10dp"
-                    android:background="@color/tivi_divider" />
-
-                <TextView
                     android:id="@+id/tvOsdLogo"
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="12dp"
+                    android:layout_width="30dp"
+                    android:layout_height="30dp"
                     android:background="@drawable/bg_logo_badge"
                     android:fontFamily="@font/inter"
                     android:gravity="center"
                     android:letterSpacing="-0.03"
                     android:text="TV"
                     android:textColor="@color/white"
-                    android:textSize="15sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <LinearLayout
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="14dp"
+                    android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:orientation="vertical">
 
@@ -636,6 +623,19 @@
                         android:layout_height="wrap_content"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/tvOsdNumber"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="4dp"
+                            android:fontFamily="@font/inter"
+                            android:fontFeatureSettings="tnum"
+                            android:maxLines="1"
+                            android:text="001"
+                            android:textColor="@color/tivi_text_muted"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/tvOsdChannelName"
@@ -647,22 +647,22 @@
                             android:letterSpacing="-0.015"
                             android:maxLines="1"
                             android:textColor="@color/white"
-                            android:textSize="18.5sp"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
 
                         <TextView
                             android:id="@+id/tvOsdQualityBadge"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
+                            android:layout_marginStart="4dp"
                             android:background="@drawable/bg_badge_pill"
                             android:fontFamily="@font/inter"
                             android:fontFeatureSettings="tnum"
                             android:maxLines="1"
-                            android:paddingHorizontal="8dp"
-                            android:paddingVertical="3dp"
+                            android:paddingHorizontal="5dp"
+                            android:paddingVertical="1dp"
                             android:textColor="@color/white"
-                            android:textSize="10.5sp"
+                            android:textSize="8.5sp"
                             android:textStyle="bold"
                             android:visibility="gone" />
                     </LinearLayout>
@@ -670,14 +670,14 @@
                     <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="2dp"
                         android:gravity="center_vertical"
                         android:orientation="horizontal">
 
                         <View
-                            android:layout_width="6dp"
-                            android:layout_height="6dp"
-                            android:layout_marginEnd="6dp"
+                            android:layout_width="4.5dp"
+                            android:layout_height="4.5dp"
+                            android:layout_marginEnd="4dp"
                             android:background="@drawable/bg_live_dot" />
 
                         <TextView
@@ -689,34 +689,38 @@
                             android:fontFamily="@font/inter"
                             android:maxLines="1"
                             android:textColor="@color/tivi_text_secondary"
-                            android:textSize="12sp" />
+                            android:textSize="9.5sp" />
 
                         <TextView
                             android:id="@+id/tvOsdSourceBadge"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="8dp"
-                            android:background="@drawable/bg_badge_pill"
-                            android:clickable="true"
-                            android:focusable="false"
-                            android:focusableInTouchMode="false"
+                            android:layout_marginStart="4dp"
                             android:fontFamily="@font/inter"
                             android:fontFeatureSettings="tnum"
-                            android:foreground="?attr/selectableItemBackgroundBorderless"
                             android:maxLines="1"
-                            android:paddingHorizontal="10dp"
-                            android:paddingVertical="3dp"
-                            android:textColor="@color/white"
-                            android:textSize="10.5sp"
+                            android:textColor="@color/tivi_accent_blue_soft"
+                            android:textSize="9sp"
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
 
+            <ProgressBar
+                android:id="@+id/pbOsdProgramProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="2.5dp"
+                android:layout_marginTop="5dp"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/bg_progress_epg"
+                android:visibility="gone" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="3dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
@@ -728,73 +732,55 @@
                     android:ellipsize="end"
                     android:fontFamily="@font/inter"
                     android:maxLines="1"
-                    android:textColor="@color/white"
-                    android:textSize="12.5sp"
+                    android:textColor="@color/tivi_text_secondary"
+                    android:textSize="9.5sp"
                     android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tvOsdTimeRemaining"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="8dp"
+                    android:layout_marginStart="4dp"
                     android:fontFamily="@font/inter"
                     android:fontFeatureSettings="tnum"
                     android:maxLines="1"
                     android:textColor="@color/tivi_text_muted"
-                    android:textSize="11sp"
+                    android:textSize="9sp"
                     android:visibility="gone" />
             </LinearLayout>
-
-            <ProgressBar
-                android:id="@+id/pbOsdProgramProgress"
-                style="?android:attr/progressBarStyleHorizontal"
-                android:layout_width="match_parent"
-                android:layout_height="4dp"
-                android:layout_marginTop="6dp"
-                android:max="100"
-                android:progress="0"
-                android:progressDrawable="@drawable/bg_progress_epg"
-                android:visibility="gone" />
 
             <TextView
                 android:id="@+id/tvOsdNextProgram"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:fontFamily="@font/inter"
                 android:maxLines="1"
                 android:textColor="@color/tivi_text_muted"
-                android:textSize="11sp"
+                android:textSize="9.5sp"
                 android:visibility="gone" />
 
             <TextView
                 android:id="@+id/tvOsdNotice"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:fontFamily="@font/inter"
                 android:maxLines="1"
                 android:textColor="@color/tivi_accent_amber"
-                android:textSize="12sp"
+                android:textSize="9.5sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
 
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="0.75dp"
-                android:layout_marginTop="10dp"
-                android:background="@color/tivi_divider" />
-
-            <!-- Inline UHF-Class Quick Playback Controls Strip -->
+            <!-- Legacy hidden controls preserved for ViewBinding compatibility -->
             <LinearLayout
                 android:id="@+id/osdActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:visibility="gone">
 
                 <ImageButton
                     android:id="@+id/btnOsdPrev"
