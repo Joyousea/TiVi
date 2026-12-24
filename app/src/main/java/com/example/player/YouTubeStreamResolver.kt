@@ -54,6 +54,28 @@ class YouTubeStreamResolver(
 
     fun isInnerTubeCoolingDown(): Boolean = System.currentTimeMillis() < innerTubeCooldownUntilMs
 
+    /** Synchronous zero-hop cache read for instant zapping onto already-resolved YouTube channels. */
+    fun getCached(rawUrl: String): ResolvedYouTube? {
+        val trimmed = rawUrl.trim()
+        if (!isYouTubeUrl(trimmed)) return null
+        val entry = cache[trimmed] ?: return null
+        return if (System.currentTimeMillis() <= entry.expiresAtMs) {
+            entry.resolved
+        } else {
+            cache.remove(trimmed)
+            null
+        }
+    }
+
+    /** Background pre-resolution for adjacent YouTube channels without blocking active playback. */
+    suspend fun prewarm(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!isYouTubeUrl(trimmed)) return
+        if (getCached(trimmed) != null) return
+        if (isInnerTubeCoolingDown()) return
+        runCatching { resolve(trimmed) }
+    }
+
     suspend fun resolve(rawUrl: String): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val trimmed = rawUrl.trim()
         if (!isYouTubeUrl(trimmed)) return@withContext null
@@ -227,16 +249,16 @@ class YouTubeStreamResolver(
 
         private fun buildDefaultClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {
-                maxRequests = 12
-                maxRequestsPerHost = 4
+                maxRequests = 16
+                maxRequestsPerHost = 6
             }
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .connectionPool(ConnectionPool(4, 3, TimeUnit.MINUTES))
-                .connectTimeout(2500, TimeUnit.MILLISECONDS)
-                .readTimeout(3500, TimeUnit.MILLISECONDS)
-                .writeTimeout(2500, TimeUnit.MILLISECONDS)
+                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectTimeout(1800, TimeUnit.MILLISECONDS)
+                .readTimeout(2500, TimeUnit.MILLISECONDS)
+                .writeTimeout(1800, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()

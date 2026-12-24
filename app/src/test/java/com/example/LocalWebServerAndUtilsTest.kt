@@ -146,4 +146,230 @@ class LocalWebServerAndUtilsTest {
             server.stop()
         }
     }
+
+    @Test
+    fun `upgraded scan manage endpoints support status, favorites, batch delete, backup, and remote controls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        runBlocking(Dispatchers.IO) {
+            repo.resetToDefaults()
+        }
+
+        val remoteEvents = mutableListOf<String>()
+        val server = LocalWebServer.startAvailable(
+            context = context,
+            repository = repo,
+            remoteListener = object : LocalWebServer.RemoteControlListener {
+                override fun onRemoteUp() = Unit
+                override fun onRemoteDown() = Unit
+                override fun onRemoteNextSource() = Unit
+                override fun onRemoteToggleRawMode() = Unit
+                override fun onRemoteReload() = Unit
+                override fun onRemotePlayChannel(channelId: String) = Unit
+                override fun getStatusSnapshot() = LocalWebServer.PlayerStatusSnapshot(
+                    channelName = "CCTV-1 综合",
+                    channelNumber = 1,
+                    totalChannels = 5,
+                    sourceHealth = "极速 420ms",
+                    engineType = "EXO",
+                    quality = "1080p",
+                    volumePercent = 66
+                )
+                override fun getSourceHealthLabel(url: String): String = "极速"
+                override fun onRemoteSetVolume(percent: Int) { remoteEvents.add("VOL:$percent") }
+                override fun onRemoteSetSleepTimer(minutes: Int) { remoteEvents.add("SLEEP:$minutes") }
+                override fun onRemoteTogglePlayPause() { remoteEvents.add("PLAY_PAUSE") }
+            },
+            preferredPort = 18120
+        )
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        try {
+            val baseUrl = "http://127.0.0.1:${server.boundPort}"
+            runBlocking(Dispatchers.IO) {
+                // GET /api/status
+                client.newCall(Request.Builder().url("$baseUrl/api/status").get().build()).execute().use { res ->
+                    assertEquals(200, res.code)
+                    assertEquals("nosniff", res.header("X-Content-Type-Options"))
+                    val body = res.body?.string().orEmpty()
+                    assertTrue(body.contains("\"channelName\":\"CCTV-1 综合\""))
+                    assertTrue(body.contains("\"volumePercent\":66"))
+                }
+
+                // Reject non-http scheme on /api/import/url
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/import/url")
+                        .post("""{"url":"file:///etc/passwd"}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res ->
+                    assertEquals(400, res.code)
+                }
+
+                // Create two custom channels and batch delete them
+                for (name in listOf("批量测试A", "批量测试B")) {
+                    client.newCall(
+                        Request.Builder()
+                            .url("$baseUrl/api/channels")
+                            .post("""{"action":"upsert","channel":{"name":"$name","group":"测试","sources":[{"url":"https://example.com/$name.m3u8","engine":"EXO"}]}}""".toRequestBody("application/json".toMediaType()))
+                            .build()
+                    ).execute().use { res -> assertEquals(200, res.code) }
+                }
+                val added = repo.getChannelsSnapshot().filter { it.name.startsWith("批量测试") }
+                assertEquals(2, added.size)
+
+                // Toggle favorite
+                val firstId = added.first().id
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/favorites")
+                        .post("""{"channelId":"$firstId"}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res ->
+                    assertEquals(200, res.code)
+                    assertTrue(res.body?.string().orEmpty().contains("\"isFavorite\":true"))
+                }
+
+                // Export JSON backup
+                client.newCall(Request.Builder().url("$baseUrl/api/export/json").get().build()).execute().use { res ->
+                    assertEquals(200, res.code)
+                    val body = res.body?.string().orEmpty()
+                    assertTrue(body.contains("tiviauto-backup-v1"))
+                    assertTrue(body.contains("批量测试A"))
+                }
+
+                // Batch delete
+                val idsJson = added.joinToString(",") { "\"${it.id}\"" }
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/channels")
+                        .post("""{"action":"batch_delete","ids":[$idsJson]}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res ->
+                    assertEquals(200, res.code)
+                    assertTrue(res.body?.string().orEmpty().contains("\"deletedCount\":2"))
+                }
+
+                // Extended remote commands
+                for (json in listOf(
+                    """{"command":"SET_VOLUME","value":45}""",
+                    """{"command":"SET_SLEEP","value":30}""",
+                    """{"command":"PLAY_PAUSE"}"""
+                )) {
+                    client.newCall(
+                        Request.Builder()
+                            .url("$baseUrl/api/remote")
+                            .post(json.toRequestBody("application/json".toMediaType()))
+                            .build()
+                    ).execute().use { res -> assertEquals(200, res.code) }
+                }
+            }
+
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("VOL:45", "SLEEP:30", "PLAY_PAUSE"), remoteEvents)
+        } finally {
+            client.connectionPool.evictAll()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `cast endpoint handles share text extraction, custom headers, favorite save, and validation`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        runBlocking(Dispatchers.IO) {
+            repo.resetToDefaults()
+        }
+
+        val receivedCasts = mutableListOf<Pair<com.example.model.Channel, Boolean>>()
+        val server = LocalWebServer.startAvailable(
+            context = context,
+            repository = repo,
+            remoteListener = object : LocalWebServer.RemoteControlListener {
+                override fun onRemoteUp() = Unit
+                override fun onRemoteDown() = Unit
+                override fun onRemoteNextSource() = Unit
+                override fun onRemoteToggleRawMode() = Unit
+                override fun onRemoteReload() = Unit
+                override fun onRemotePlayChannel(channelId: String) = Unit
+                override fun onRemoteCast(channel: com.example.model.Channel, savedToFavorites: Boolean) {
+                    receivedCasts.add(channel to savedToFavorites)
+                }
+            },
+            preferredPort = 18150
+        )
+
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        try {
+            val baseUrl = "http://127.0.0.1:${server.boundPort}"
+            val initialCount = runBlocking(Dispatchers.IO) { repo.getChannelsSnapshot().size }
+
+            runBlocking(Dispatchers.IO) {
+                // 1. Temporary cast from noisy WeChat/YouTube share text
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/cast")
+                        .post("""{"url":"我正在看直播 https://www.youtube.com/live/abc123 快来一起看！","saveFavorite":false}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res ->
+                    assertEquals(200, res.code)
+                    val body = res.body?.string().orEmpty()
+                    assertTrue(body.contains("\"mode\":\"temporary\""))
+                    assertTrue(body.contains("https://www.youtube.com/live/abc123"))
+                }
+                assertEquals(initialCount, repo.getChannelsSnapshot().size)
+
+                // 2. Favorite cast with custom User-Agent & Referer (with CR/LF stripped)
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/cast")
+                        .post("""{"url":"https://live.example.com/stream.m3u8","name":"测试投屏台","saveFavorite":true,"userAgent":"CustomUA/1.0\r\nEvil:1","referer":"https://origin.example.com/"}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res ->
+                    assertEquals(200, res.code)
+                    val body = res.body?.string().orEmpty()
+                    assertTrue(body.contains("\"mode\":\"saved_favorite\""))
+                    assertTrue(body.contains("\"engine\":\"EXO\""))
+                    assertTrue(body.contains("\"hasCustomHeaders\":true"))
+                }
+
+                val saved = repo.getChannelsSnapshot().firstOrNull { it.name == "测试投屏台" }
+                assertNotNull(saved)
+                assertEquals("CustomUA/1.0Evil:1", saved!!.sources.first().userAgent)
+                assertEquals("https://origin.example.com/", saved.sources.first().referer)
+                assertTrue(saved.id in repo.getFavoriteChannelIdsSnapshot())
+
+                // 3. Reject javascript: URL and non-http Referer
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/cast")
+                        .post("""{"url":"javascript:alert(1)"}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res -> assertEquals(400, res.code) }
+
+                client.newCall(
+                    Request.Builder()
+                        .url("$baseUrl/api/cast")
+                        .post("""{"url":"https://live.example.com/a.m3u8","referer":"javascript:alert(1)"}""".toRequestBody("application/json".toMediaType()))
+                        .build()
+                ).execute().use { res -> assertEquals(400, res.code) }
+            }
+
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, receivedCasts.size)
+            assertEquals(false, receivedCasts[0].second)
+            assertEquals(true, receivedCasts[1].second)
+        } finally {
+            client.connectionPool.evictAll()
+            server.stop()
+        }
+    }
 }

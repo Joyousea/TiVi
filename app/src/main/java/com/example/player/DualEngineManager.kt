@@ -72,13 +72,18 @@ class DualEngineManager(
     private var activeTakeoverSniffedUrl: String? = null
     private var activeTakeoverHeaders: Map<String, String> = emptyMap()
     private val youtubeResolver = YouTubeStreamResolver()
+    val sourceHealthTracker = SourceHealthTracker()
     private var youtubeResolveJob: Job? = null
+    private var prewarmAdjacentJob: Job? = null
     private var pendingYoutubeWatchFallback: Pair<Int, String>? = null
+    private var lastSwitchRequestIndex: Int = -1
+    private var lastSwitchRequestTimeMs: Long = 0L
     private val sniffedStreamCache = ConcurrentHashMap<String, CachedSniffedStream>()
     private val blacklistedSniffUrlsByPage = ConcurrentHashMap<String, MutableSet<String>>()
     private val prewarmedHostsMs = ConcurrentHashMap<String, Long>()
 
     private var pausedByFocusLoss = false
+    @Volatile private var userPaused = false
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
@@ -111,7 +116,21 @@ class DualEngineManager(
 
     val exoCallbacks = object : ExoPlayerController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            runOnMainImmediate { handleFirstFrameRendered(sessionId) }
+            runOnMainImmediate { handleFirstFrameRendered(sessionId, ttffMs = 0L, rebufferCount = 0) }
+        }
+
+        override fun onFirstFrameRenderedWithMetrics(sessionId: Long, ttffMs: Long, rebufferCount: Int) {
+            runOnMainImmediate { handleFirstFrameRendered(sessionId, ttffMs, rebufferCount) }
+        }
+
+        override fun onRebufferEvent(sessionId: Long) {
+            runOnMainImmediate {
+                if (sessionId != currentSessionId) return@runOnMainImmediate
+                val url = activeSourceKeyForHealth()
+                if (!url.isNullOrBlank()) {
+                    sourceHealthTracker.recordRebuffer(url)
+                }
+            }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
@@ -128,7 +147,11 @@ class DualEngineManager(
 
     val webCallbacks = object : WebViewController.Callbacks {
         override fun onFirstFrameRendered(sessionId: Long) {
-            runOnMainImmediate { handleFirstFrameRendered(sessionId) }
+            runOnMainImmediate { handleFirstFrameRendered(sessionId, ttffMs = 0L, rebufferCount = 0) }
+        }
+
+        override fun onFirstFrameRenderedWithMetrics(sessionId: Long, ttffMs: Long) {
+            runOnMainImmediate { handleFirstFrameRendered(sessionId, ttffMs, rebufferCount = 0) }
         }
 
         override fun onStreamError(sessionId: Long, reason: String) {
@@ -164,13 +187,25 @@ class DualEngineManager(
                 return@runOnMainImmediate
             }
             val safeIndex = preferredSourceIndex.coerceIn(0, channel.sources.lastIndex)
+            val smartIndex = sourceHealthTracker.selectBestInitialIndex(channel.sources, safeIndex)
             currentChannel = channel.deepCopy()
             attemptedIndices.clear()
             pausedByFocusLoss = false
+            userPaused = false
+            lastSwitchRequestIndex = -1
+            lastSwitchRequestTimeMs = 0L
 
             requestAudioFocus()
             prewarmDnsForChannel(channel)
-            startSourceInternal(safeIndex)
+            // Warm primary backup direct stream so failover happens with an open TLS socket
+            val backupIdx = sourceHealthTracker.selectBestNextIndex(channel.sources, smartIndex, setOf(smartIndex))
+            if (backupIdx != null) {
+                val backupSrc = channel.sources[backupIdx]
+                if (resolveEngine(backupSrc) == EngineType.EXO) {
+                    exoController.prewarmSource(backupSrc.url, backupSrc.userAgent, backupSrc.referer)
+                }
+            }
+            startSourceInternal(smartIndex)
         }
     }
 
@@ -178,8 +213,20 @@ class DualEngineManager(
         runOnMainImmediate {
             val channel = currentChannel ?: return@runOnMainImmediate
             if (sourceIndex !in channel.sources.indices) return@runOnMainImmediate
+            val now = System.currentTimeMillis()
+            // Ignore accidental duplicate taps on the exact same source within 250ms
+            if (sourceIndex == lastSwitchRequestIndex &&
+                sourceIndex == currentSourceIndex &&
+                now - lastSwitchRequestTimeMs < SOURCE_SWITCH_DEDUP_MS
+            ) {
+                return@runOnMainImmediate
+            }
+            lastSwitchRequestIndex = sourceIndex
+            lastSwitchRequestTimeMs = now
+
             attemptedIndices.clear()
             pausedByFocusLoss = false
+            userPaused = false
 
             requestAudioFocus()
             startSourceInternal(sourceIndex)
@@ -187,16 +234,70 @@ class DualEngineManager(
         }
     }
 
+    fun getSourceHealthLabel(rawUrl: String): String = sourceHealthTracker.formatHealthLabel(rawUrl)
+
+    fun resetSourceHealth() {
+        sourceHealthTracker.clear()
+        blacklistedSniffUrlsByPage.clear()
+        sniffedStreamCache.clear()
+    }
+
+    /**
+     * Predictive background prewarming for previous/next channels after the active frame settles.
+     * Pre-resolves DNS, opens warm HTTP/2 connections for direct HLS streams, and warms YouTube cache.
+     */
+    fun prewarmAdjacentChannels(channels: List<Channel>, activeIndex: Int) {
+        if (channels.size <= 1) return
+        val safeIdx = activeIndex.coerceIn(0, channels.lastIndex)
+        val neighborIndices = listOf(
+            (safeIdx + 1) % channels.size,
+            (safeIdx - 1 + channels.size) % channels.size,
+            (safeIdx + 2) % channels.size
+        ).distinct().filter { it != safeIdx }
+        val neighbors = neighborIndices.mapNotNull { channels.getOrNull(it)?.deepCopy() }
+        if (neighbors.isEmpty()) return
+
+        prewarmAdjacentJob?.cancel()
+        prewarmAdjacentJob = scope.launch {
+            var warmedYoutubeCount = 0
+            for (ch in neighbors) {
+                prewarmDnsForChannel(ch)
+                if (ch.sources.isEmpty()) continue
+                val bestIdx = sourceHealthTracker.selectBestInitialIndex(ch.sources, 0)
+                val bestSrc = ch.sources.getOrNull(bestIdx) ?: continue
+                if (sourceHealthTracker.isInCooldown(bestSrc.url)) continue
+
+                when (resolveEngine(bestSrc)) {
+                    EngineType.EXO, EngineType.AUTO -> {
+                        exoController.prewarmSource(bestSrc.url, bestSrc.userAgent, bestSrc.referer)
+                    }
+                    EngineType.WEB -> {
+                        if (warmedYoutubeCount < 1 &&
+                            YouTubeStreamResolver.isYouTubeUrl(bestSrc.url) &&
+                            youtubeResolver.getCached(bestSrc.url) == null &&
+                            !youtubeResolver.isInnerTubeCoolingDown()
+                        ) {
+                            warmedYoutubeCount += 1
+                            youtubeResolver.prewarm(bestSrc.url)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun stopAll() {
         currentSessionId = sessionCounter.incrementAndGet()
         youtubeResolveJob?.cancel()
         youtubeResolveJob = null
+        prewarmAdjacentJob?.cancel()
+        prewarmAdjacentJob = null
         runOnMainImmediate {
             currentChannel = null
             attemptedIndices.clear()
             clearTakeoverState()
             pausedByFocusLoss = false
-            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = false)
             abandonAudioFocus()
             listener.onLoadingChanged(false)
         }
@@ -219,6 +320,36 @@ class DualEngineManager(
         val label = exoController.cycleResizeMode()
         webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
         return label
+    }
+
+    fun setResizeModeIndex(index: Int): String {
+        val label = exoController.setResizeModeIndex(index)
+        webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
+        return label
+    }
+
+    fun getResizeModeIndex(): Int = exoController.getResizeModeIndex()
+
+    fun isUserPaused(): Boolean = userPaused
+
+    /**
+     * Toggles user-initiated pause/resume cleanly across both ExoPlayer and WebView/YouTube.
+     * Returns true if playback is now paused, false if resumed.
+     */
+    fun toggleUserPlayPause(): Boolean {
+        val nextPaused = !userPaused
+        userPaused = nextPaused
+        runOnMainImmediate {
+            when (currentEngineType) {
+                EngineType.EXO, EngineType.AUTO -> {
+                    if (nextPaused) exoController.pause() else exoController.resume()
+                }
+                EngineType.WEB -> {
+                    webController.setPaused(nextPaused)
+                }
+            }
+        }
+        return nextPaused
     }
 
     fun refreshWebLayout() {
@@ -280,7 +411,7 @@ class DualEngineManager(
             activeTakeoverHeaders = cached.headers
             currentEngineType = EngineType.EXO
 
-            silenceAndStopBothEngines()
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
             listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
             listener.onLoadingChanged(true)
             exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
@@ -300,8 +431,13 @@ class DualEngineManager(
 
         val pauseWebForNext = resolvedEngine != EngineType.WEB
         val clearBlankForNext = resolvedEngine != EngineType.WEB
+        val preserveExoSurface = resolvedEngine == EngineType.EXO || resolvedEngine == EngineType.AUTO
         currentEngineType = resolvedEngine
-        silenceAndStopBothEngines(pauseWebEngine = pauseWebForNext, clearWebBlank = clearBlankForNext)
+        silenceAndStopBothEngines(
+            pauseWebEngine = pauseWebForNext,
+            clearWebBlank = clearBlankForNext,
+            preserveExoSurface = preserveExoSurface
+        )
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
         listener.onLoadingChanged(true)
@@ -316,6 +452,12 @@ class DualEngineManager(
                     !webController.isRawMode &&
                     !skipSniffCache
                 ) {
+                    // Synchronous zero-hop path when prewarmed or previously resolved
+                    val cachedYt = youtubeResolver.getCached(source.url)
+                    if (cachedYt != null) {
+                        applyResolvedYouTube(sessionId, channel, sourceIndex, source, cachedYt)
+                        return
+                    }
                     listener.onOsdNotice("正在解析 YouTube 直播流…")
                     youtubeResolveJob = scope.launch {
                         val resolved = youtubeResolver.resolve(source.url)
@@ -332,46 +474,7 @@ class DualEngineManager(
                                 )
                                 return@runOnMainImmediate
                             }
-                            if (!resolved.hlsManifestUrl.isNullOrBlank()) {
-                                val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
-                                    ?: ExoPlayerController.DEFAULT_BROWSER_UA
-                                activeTakeoverWebSourceIndex = sourceIndex
-                                activeTakeoverWebUrl = source.url
-                                activeTakeoverSniffedUrl = resolved.hlsManifestUrl
-                                activeTakeoverHeaders = mapOf(
-                                    "User-Agent" to clientUa,
-                                    "Referer" to "https://www.youtube.com/"
-                                )
-                                currentEngineType = EngineType.EXO
-                                silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
-                                listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
-                                listener.onLoadingChanged(true)
-                                listener.onOsdNotice("已转原生高清直连")
-                                exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
-                                exoController.play(
-                                    sessionId = sessionId,
-                                    source = StreamSource(
-                                        url = resolved.hlsManifestUrl,
-                                        engine = EngineType.EXO,
-                                        userAgent = clientUa,
-                                        referer = "https://www.youtube.com/",
-                                        label = source.label
-                                    ),
-                                    extraHeaders = activeTakeoverHeaders
-                                )
-                            } else {
-                                // Load first-party watch page directly in WebView so real devices play cleanly without embed Error 150/152/153
-                                pendingYoutubeWatchFallback = null
-                                webController.load(
-                                    sessionId = sessionId,
-                                    source = source.copy(
-                                        url = resolved.watchUrl,
-                                        referer = "https://www.youtube.com/"
-                                    ),
-                                    enableStreamSniffing = false,
-                                    ignoredUrls = emptySet()
-                                )
-                            }
+                            applyResolvedYouTube(sessionId, activeCh, sourceIndex, source, resolved)
                         }
                     }
                     return
@@ -384,6 +487,55 @@ class DualEngineManager(
                     ignoredUrls = ignored
                 )
             }
+        }
+    }
+
+    private fun applyResolvedYouTube(
+        sessionId: Long,
+        activeCh: Channel,
+        sourceIndex: Int,
+        source: StreamSource,
+        resolved: YouTubeStreamResolver.ResolvedYouTube
+    ) {
+        if (!resolved.hlsManifestUrl.isNullOrBlank()) {
+            val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
+                ?: ExoPlayerController.DEFAULT_BROWSER_UA
+            activeTakeoverWebSourceIndex = sourceIndex
+            activeTakeoverWebUrl = source.url
+            activeTakeoverSniffedUrl = resolved.hlsManifestUrl
+            activeTakeoverHeaders = mapOf(
+                "User-Agent" to clientUa,
+                "Referer" to "https://www.youtube.com/"
+            )
+            currentEngineType = EngineType.EXO
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
+            listener.onEngineChanged(activeCh, sourceIndex, EngineType.EXO)
+            listener.onLoadingChanged(true)
+            listener.onOsdNotice("已转原生高清直连")
+            exoController.setVolume(if (pausedByFocusLoss) 0f else 1.0f)
+            exoController.play(
+                sessionId = sessionId,
+                source = StreamSource(
+                    url = resolved.hlsManifestUrl,
+                    engine = EngineType.EXO,
+                    userAgent = clientUa,
+                    referer = "https://www.youtube.com/",
+                    label = source.label
+                ),
+                extraHeaders = activeTakeoverHeaders
+            )
+        } else {
+            // Load first-party watch page directly in WebView so real devices play cleanly without embed Error 150/152/153
+            pendingYoutubeWatchFallback = null
+            webController.load(
+                sessionId = sessionId,
+                source = source.copy(
+                    url = resolved.watchUrl,
+                    referer = "https://www.youtube.com/"
+                ),
+                enableStreamSniffing = false,
+                ignoredUrls = emptySet()
+            )
         }
     }
 
@@ -410,7 +562,7 @@ class DualEngineManager(
         activeTakeoverHeaders = LinkedHashMap(headers)
         currentEngineType = EngineType.EXO
 
-        silenceAndStopBothEngines()
+        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
         listener.onEngineChanged(channel, currentSourceIndex, EngineType.EXO)
         listener.onLoadingChanged(true)
         listener.onOsdNotice(OSD_NATIVE_TAKEOVER_NOTICE)
@@ -431,9 +583,16 @@ class DualEngineManager(
         )
     }
 
-    private fun handleFirstFrameRendered(sessionId: Long) {
+    private fun handleFirstFrameRendered(sessionId: Long, ttffMs: Long, rebufferCount: Int) {
         if (sessionId != currentSessionId) return
         val channel = currentChannel ?: return
+
+        // Record live TTFF and jitter stats for smart scheduling on future zaps
+        activeSourceKeyForHealth()?.let { key ->
+            if (ttffMs > 0L) {
+                sourceHealthTracker.recordSuccess(key, ttffMs, rebufferCount)
+            }
+        }
 
         // Persist working sniffed stream in fast cache for instant zapping back to this channel
         val takeoverWebUrl = activeTakeoverWebUrl
@@ -511,6 +670,11 @@ class DualEngineManager(
         }
 
         val currentUrl = channel.sources.getOrNull(currentSourceIndex)?.url.orEmpty()
+        if (currentUrl.isNotBlank()) {
+            val isSevere = reason.contains("404") || reason.contains("403") || reason.contains("失效")
+            sourceHealthTracker.recordFailure(currentUrl, severe = isSevere)
+        }
+
         val isYtFastFallback = reason.contains("需验证登录") || reason.contains("bot", ignoreCase = true) || reason.contains("超时")
         if (isYtFastFallback && currentEngineType == EngineType.WEB &&
             activeTakeoverSniffedUrl == null &&
@@ -519,7 +683,7 @@ class DualEngineManager(
             return
         }
 
-        val nextIndex = findNextBackupSourceIndex(channel.sources.size)
+        val nextIndex = sourceHealthTracker.selectBestNextIndex(channel.sources, currentSourceIndex, attemptedIndices)
         if (nextIndex != null) {
             startSourceInternal(nextIndex)
             listener.onOsdNotice("已自动切换至线路 ${nextIndex + 1}")
@@ -529,10 +693,15 @@ class DualEngineManager(
         ) {
             return
         } else {
-            silenceAndStopBothEngines()
+            silenceAndStopBothEngines(preserveExoSurface = false)
             listener.onLoadingChanged(false)
             listener.onPlaybackError(channel, reason)
         }
+    }
+
+    private fun activeSourceKeyForHealth(): String? {
+        return activeTakeoverWebUrl?.takeIf { it.isNotBlank() }
+            ?: currentChannel?.sources?.getOrNull(currentSourceIndex)?.url?.takeIf { it.isNotBlank() }
     }
 
     private fun tryStartDirectHlsFallback(
@@ -548,7 +717,7 @@ class DualEngineManager(
         activeTakeoverSniffedUrl = fallback.url
         activeTakeoverHeaders = fallback.headers
         currentEngineType = EngineType.EXO
-        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true)
+        silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = true)
         listener.onEngineChanged(channel, sourceIndex, EngineType.EXO)
         listener.onLoadingChanged(true)
         listener.onOsdNotice("YouTube 受限，已自动切直连高清")
@@ -636,10 +805,14 @@ class DualEngineManager(
         }
     }
 
-    private fun silenceAndStopBothEngines(pauseWebEngine: Boolean = true, clearWebBlank: Boolean = true) {
+    private fun silenceAndStopBothEngines(
+        pauseWebEngine: Boolean = true,
+        clearWebBlank: Boolean = true,
+        preserveExoSurface: Boolean = false
+    ) {
         exoController.setMuted(true)
         exoController.pause()
-        exoController.hardStop()
+        exoController.hardStop(preserveSurface = preserveExoSurface)
         webController.hardStop(pauseEngine = pauseWebEngine, clearBlank = clearWebBlank)
     }
 
@@ -751,6 +924,7 @@ class DualEngineManager(
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
         private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L
         private const val DNS_PREWARM_TTL_MS = 5L * 60L * 1000L
+        private const val SOURCE_SWITCH_DEDUP_MS = 250L
 
         fun isNewsOrKidsGroup(group: String): Boolean {
             return group == Repository.GROUP_NEWS || group == Repository.GROUP_KIDS

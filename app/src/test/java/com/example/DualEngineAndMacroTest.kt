@@ -553,4 +553,102 @@ class DualEngineAndMacroTest {
             com.example.player.YouTubeStreamResolver.buildEmbedUrl("gCNeDWCI0vo")
         )
     }
+
+    @Test
+    fun `SourceHealthTracker ranks faster healthy sources first, penalizes jitter, and cools down failures`() {
+        var now = 1_000_000L
+        val tracker = com.example.player.SourceHealthTracker { now }
+        val sources = listOf(
+            StreamSource("https://slow.example.com/1.m3u8", EngineType.EXO, label = "慢速"),
+            StreamSource("https://fast.example.com/2.m3u8", EngineType.EXO, label = "极速"),
+            StreamSource("https://dead.example.com/3.m3u8", EngineType.EXO, label = "失效")
+        )
+
+        // Neutral when unseen preserves original index 0
+        assertEquals(0, tracker.selectBestInitialIndex(sources, 0))
+
+        // Record telemetry: source 1 is fast & clean, source 0 is slow & jittery, source 2 failed
+        tracker.recordSuccess(sources[0].url, ttffMs = 4200L, rebuffers = 4)
+        tracker.recordSuccess(sources[1].url, ttffMs = 480L, rebuffers = 0)
+        tracker.recordFailure(sources[2].url, severe = true)
+
+        assertEquals(1, tracker.selectBestInitialIndex(sources, 0))
+        assertEquals(0, tracker.selectBestNextIndex(sources, currentIndex = 1, attemptedIndices = setOf(1)))
+        assertTrue(tracker.isInCooldown(sources[2].url))
+        assertTrue(tracker.formatHealthLabel(sources[1].url).startsWith("极速"))
+        assertTrue(tracker.formatHealthLabel(sources[0].url).startsWith("抖动"))
+        assertEquals("暂避", tracker.formatHealthLabel(sources[2].url))
+
+        // After cooldown expires (severe = 2 consecutive failures -> 60s), source 2 recovers from cooldown
+        now += 61_000L
+        assertFalse(tracker.isInCooldown(sources[2].url))
+    }
+
+    @Test
+    fun `ExoPlayerController fast-fail HTTP policy skips retries on 403 404 410 451 and caps transient backoff`() {
+        assertTrue(ExoPlayerController.isNonRetryableHttpStatus(403))
+        assertTrue(ExoPlayerController.isNonRetryableHttpStatus(404))
+        assertTrue(ExoPlayerController.isNonRetryableHttpStatus(410))
+        assertTrue(ExoPlayerController.isNonRetryableHttpStatus(451))
+        assertFalse(ExoPlayerController.isNonRetryableHttpStatus(500))
+        assertFalse(ExoPlayerController.isNonRetryableHttpStatus(503))
+
+        assertEquals(250L, ExoPlayerController.computeFastRetryDelayMs(1))
+        assertEquals(600L, ExoPlayerController.computeFastRetryDelayMs(2))
+    }
+
+    @Test
+    fun `dualEngineManager smart failover skips cooling down line and picks fastest backup`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val playerView = PlayerView(context)
+        val webView = WebView(context)
+        val repo = Repository.getInstance(context)
+        val notices = mutableListOf<String>()
+
+        val manager = DualEngineManager(
+            context = context,
+            playerView = playerView,
+            webView = webView,
+            repository = repo,
+            listener = object : DualEngineManager.Listener {
+                override fun onEngineChanged(channel: Channel, sourceIndex: Int, engineType: EngineType) = Unit
+                override fun onLoadingChanged(isLoading: Boolean) = Unit
+                override fun onFirstFrameRendered(channel: Channel, sourceIndex: Int) = Unit
+                override fun onOsdNotice(message: String) { notices.add(message) }
+                override fun onPlaybackError(channel: Channel, reason: String) = Unit
+            }
+        )
+
+        val ch = Channel(
+            id = "smart_ch",
+            name = "智能调度频道",
+            group = "测试分组",
+            sources = mutableListOf(
+                StreamSource("https://s1.example.com/1.m3u8", EngineType.EXO, label = "线路1"),
+                StreamSource("https://s2.example.com/2.m3u8", EngineType.EXO, label = "线路2"),
+                StreamSource("https://s3.example.com/3.m3u8", EngineType.EXO, label = "线路3")
+            )
+        )
+
+        // Pre-seed: line 2 is cooling down, line 3 is ultra fast
+        manager.sourceHealthTracker.recordFailure(ch.sources[1].url, severe = true)
+        manager.sourceHealthTracker.recordSuccess(ch.sources[2].url, ttffMs = 380L, rebuffers = 0)
+
+        manager.playChannel(ch)
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+        // Should start directly on line 3 (index 2)
+        assertEquals(2, manager.getCurrentSourceIndex())
+
+        // If line 3 fails, failover should pick healthy line 1 (index 0) and skip cooling-down line 2 (index 1)
+        val s = manager.currentSessionId
+        manager.exoCallbacks.onStreamError(s, "HTTP 503")
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0, manager.getCurrentSourceIndex())
+        assertTrue(notices.contains("已自动切换至线路 1"))
+
+        manager.release()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    }
 }
+

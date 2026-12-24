@@ -45,6 +45,9 @@ class WebViewController(
 ) {
     interface Callbacks {
         fun onFirstFrameRendered(sessionId: Long)
+        fun onFirstFrameRenderedWithMetrics(sessionId: Long, ttffMs: Long) {
+            onFirstFrameRendered(sessionId)
+        }
         fun onStreamError(sessionId: Long, reason: String)
         fun onLoadingStateChanged(sessionId: Long, isLoading: Boolean)
         fun onScriptEvaluated(sessionId: Long, scriptName: String?, rawMode: Boolean)
@@ -79,6 +82,8 @@ class WebViewController(
         private set
     @Volatile private var webRenderMode: WebRenderMode = loadInitialWebRenderMode(prefs)
     @Volatile private var isWebEnginePaused: Boolean = false
+    @Volatile private var isBlankAndIdle: Boolean = true
+    @Volatile private var loadStartTimeMs: Long = 0L
     @Volatile private var firstFrameNotifiedForSession: Boolean = false
     @Volatile private var awaitingPageStart: Boolean = false
     @Volatile private var retriedYoutubeVideosFallbackForSession: Boolean = false
@@ -283,6 +288,8 @@ class WebViewController(
     fun load(sessionId: Long, source: StreamSource, enableStreamSniffing: Boolean = false, ignoredUrls: Set<String> = emptySet()) {
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
+        isBlankAndIdle = false
+        loadStartTimeMs = System.currentTimeMillis()
         firstFrameNotifiedForSession = false
         awaitingPageStart = true
         retriedYoutubeVideosFallbackForSession = false
@@ -486,6 +493,7 @@ class WebViewController(
     }
 
     fun hardStop(pauseEngine: Boolean = true, clearBlank: Boolean = true) {
+        val wasAlreadyIdle = isBlankAndIdle && (!pauseEngine || isWebEnginePaused)
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
         awaitingPageStart = false
@@ -494,14 +502,24 @@ class WebViewController(
         reportedSniffUrls.clear()
         currentUrl = ""
         currentSource = null
+        loadStartTimeMs = 0L
         cancelPageTimeout()
+        if (wasAlreadyIdle) {
+            if (clearBlank && webView.visibility != View.GONE) {
+                runOnMainImmediate { webView.visibility = View.GONE }
+            }
+            return
+        }
         runOnMainImmediate {
             cancelPageTimeout()
             webView.alpha = 1f
             if (clearBlank) webView.visibility = View.GONE
             runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
             runCatching { webView.stopLoading() }
-            if (clearBlank) runCatching { webView.loadUrl(ABOUT_BLANK) }
+            if (clearBlank) {
+                runCatching { webView.loadUrl(ABOUT_BLANK) }
+                isBlankAndIdle = true
+            }
             if (pauseEngine && !isWebEnginePaused) {
                 runCatching { webView.onPause() }
                 runCatching { webView.pauseTimers() }
@@ -596,10 +614,15 @@ class WebViewController(
     private fun notifyFirstFrameOnce(sessionId: Long) {
         if (sessionId != activeSessionId || firstFrameNotifiedForSession) return
         firstFrameNotifiedForSession = true
+        val ttffMs = if (loadStartTimeMs > 0L) {
+            (System.currentTimeMillis() - loadStartTimeMs).coerceAtLeast(1L)
+        } else {
+            0L
+        }
         cancelPageTimeout()
         runOnMainImmediate { webView.alpha = 1f }
         callbacks.onLoadingStateChanged(sessionId, false)
-        callbacks.onFirstFrameRendered(sessionId)
+        callbacks.onFirstFrameRenderedWithMetrics(sessionId, ttffMs)
     }
 
     private fun runOnMainImmediate(action: () -> Unit) {
@@ -652,7 +675,7 @@ class WebViewController(
     companion object {
         private const val PREFS_NAME = "tiviauto_player_prefs"
         private const val KEY_WEB_RENDER_MODE = "web_render_layer_mode"
-        private const val VISUAL_STATE_FALLBACK_MS = 220L
+        private const val VISUAL_STATE_FALLBACK_MS = 150L
         private const val ABOUT_BLANK = "about:blank"
 
         private fun loadInitialWebRenderMode(prefs: android.content.SharedPreferences): WebRenderMode {
@@ -660,8 +683,8 @@ class WebViewController(
             return WebRenderMode.values().firstOrNull { it.name == saved } ?: WebRenderMode.HARDWARE
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
-        const val PAGE_LOAD_TIMEOUT_MS = 15_000L
-        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 22_000L
+        const val PAGE_LOAD_TIMEOUT_MS = 10_500L
+        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 15_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =

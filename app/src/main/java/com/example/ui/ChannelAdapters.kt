@@ -36,7 +36,8 @@ data class ChannelDisplayItem(
 data class SourcePickerEntry(
     val index: Int,
     val source: StreamSource,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val healthLabel: String = ""
 )
 
 private val APPLE_FOCUS_INTERPOLATOR = PathInterpolator(0.22f, 1f, 0.36f, 1f)
@@ -294,13 +295,12 @@ class ChannelAdapter(
                 holder.binding.tvCardLogo.layoutParams = lp
             }
         }
-        holder.binding.tvCardLogo.textSize = if (ultra) 9.5f else if (compact) 10.5f else 12.5f
-        holder.binding.tvCardLogo.text = buildLogoMonogram(channel.name)
-        holder.binding.tvCardLogo.background = buildBadgeDrawable(
-            channel,
-            density,
-            if (ultra) 7f else if (compact) 8f else 11f,
-            isPlaying
+        holder.binding.tvCardLogo.text = ""
+        holder.binding.tvCardLogo.contentDescription = channel.name
+        holder.binding.tvCardLogo.background = ChannelLogoDrawable.forChannel(
+            channel = channel,
+            cornerRatio = 0.27f,
+            highlightRim = isPlaying
         )
 
         holder.binding.tvCardStatusPill.textSize = if (compact) 9.5f else 10.5f
@@ -471,13 +471,12 @@ class ChannelAdapter(
                 holder.binding.tvChannelLogo.layoutParams = lp
             }
         }
-        holder.binding.tvChannelLogo.textSize = if (ultra) 9.5f else if (compact) 11f else 13f
-        holder.binding.tvChannelLogo.text = buildLogoMonogram(channel.name)
-        holder.binding.tvChannelLogo.background = buildBadgeDrawable(
-            channel,
-            density,
-            if (ultra) 7f else if (compact) 9f else 12f,
-            isPlaying
+        holder.binding.tvChannelLogo.text = ""
+        holder.binding.tvChannelLogo.contentDescription = channel.name
+        holder.binding.tvChannelLogo.background = ChannelLogoDrawable.forChannel(
+            channel = channel,
+            cornerRatio = 0.27f,
+            highlightRim = isPlaying
         )
 
         val textParent = holder.binding.tvChannelName.parent as? View
@@ -654,10 +653,12 @@ class SourcePickerAdapter(
         holder.binding.tvSourceIndexPill.text = "L${entry.index + 1}"
         holder.binding.tvSourceLabel.text = src.label.ifBlank { "线路 ${entry.index + 1}" }
         val host = extractHost(src.url)
+        val healthSuffix = if (entry.healthLabel.isNotBlank()) " · ${entry.healthLabel}" else ""
         holder.binding.tvSourceMeta.text = when {
-            entry.isActive && host.isNotEmpty() -> "当前播放 · $host"
-            entry.isActive -> "当前正在播放"
-            host.isNotEmpty() -> host
+            entry.isActive && host.isNotEmpty() -> "当前播放 · $host$healthSuffix"
+            entry.isActive -> "当前正在播放$healthSuffix"
+            host.isNotEmpty() -> "$host$healthSuffix"
+            entry.healthLabel.isNotBlank() -> entry.healthLabel
             else -> "备用直播信号"
         }
         holder.binding.tvSourceEngineBadge.text = when (src.engine) {

@@ -2,22 +2,26 @@ package com.example
 
 import android.app.PictureInPictureParams
 import android.app.UiModeManager
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Rational
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -25,6 +29,7 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,8 +52,10 @@ import com.example.player.DualEngineManager
 import com.example.server.LocalWebServer
 import com.example.ui.ChannelAdapter
 import com.example.ui.ChannelDisplayItem
+import com.example.ui.ChannelLogoDrawable
 import com.example.ui.GroupAdapter
 import com.example.ui.GroupEntry
+import com.example.ui.MobileGestureMath
 import com.example.ui.SourcePickerAdapter
 import com.example.ui.SourcePickerEntry
 import com.example.utils.NetworkUtils
@@ -111,7 +118,89 @@ class MainActivity : AppCompatActivity() {
     private var isImportClosing = false
     private var isSourcePickerClosing = false
     private var isMuted = false
+    private var isScreenLocked = false
     private var isDrawerCardMode = true
+    private var isUpdatingManageSliders = false
+    private var sleepTimerMinutes = 0
+    private var sleepTimerEndElapsedMs = 0L
+    private var lastQrBitmap: android.graphics.Bitmap? = null
+    private var lastLanServerUrl: String = ""
+    private var lastActiveWebClients = 0
+    private var activeVerticalDragMode: MobileGestureMath.VerticalDragMode? = null
+    private var verticalDragLocked = false
+    private var dragStartBrightness = 0.5f
+    private var dragStartVolumeNorm = 0.5f
+    private var lastAppliedVolumeStep = -1
+    private var cumulativePinchScale = 1f
+    private var pinchTriggeredThisGesture = false
+    private val audioManager by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    private val sleepTimerTickRunnable = object : Runnable {
+        override fun run() {
+            if (sleepTimerEndElapsedMs <= 0L) return
+            val remainingMs = sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) {
+                sleepTimerMinutes = 0
+                sleepTimerEndElapsedMs = 0L
+                if (!dualEngine.isUserPaused()) {
+                    dualEngine.toggleUserPlayPause()
+                    updateMobilePlayPauseIcon(true)
+                }
+                if (isManageDialogVisible()) updateManageSleepTimerUi()
+                showToast("定时关闭时间已到，已暂停播放")
+                return
+            }
+            if (isManageDialogVisible()) updateManageSleepTimerUi()
+            mainHandler.postDelayed(this, minOf(15_000L, remainingMs + 250L))
+        }
+    }
+    private val scaleGestureDetector by lazy {
+        ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                cumulativePinchScale = 1f
+                pinchTriggeredThisGesture = false
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (isTvDevice() || isScreenLocked || pinchTriggeredThisGesture) return true
+                cumulativePinchScale *= detector.scaleFactor
+                when (MobileGestureMath.computePinchAction(cumulativePinchScale)) {
+                    MobileGestureMath.PinchAction.ZOOM_COVER -> {
+                        pinchTriggeredThisGesture = true
+                        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                        currentRatioLabel = dualEngine.setResizeModeIndex(2)
+                        showMobileGestureHud(R.drawable.ic_apple_layers, "满屏裁剪", null)
+                        scheduleHideMobileGestureHud(1000L)
+                    }
+                    MobileGestureMath.PinchAction.FIT_ORIGINAL -> {
+                        pinchTriggeredThisGesture = true
+                        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                        currentRatioLabel = dualEngine.setResizeModeIndex(0)
+                        showMobileGestureHud(R.drawable.ic_apple_layers, "原始比例", null)
+                        scheduleHideMobileGestureHud(1000L)
+                    }
+                    MobileGestureMath.PinchAction.NONE -> Unit
+                }
+                return true
+            }
+        })
+    }
+    private val hideGestureHudRunnable = Runnable {
+        binding.mobileGestureHud.animate().cancel()
+        binding.mobileGestureHud.animate().alpha(0f).setDuration(180L).withEndAction {
+            binding.mobileGestureHud.visibility = View.GONE
+            binding.mobileGestureHud.alpha = 1f
+        }.start()
+    }
+    private val hideUnlockBtnRunnable = Runnable {
+        binding.btnMobileUnlock.animate().cancel()
+        binding.btnMobileUnlock.animate().alpha(0f).setDuration(180L).withEndAction {
+            binding.btnMobileUnlock.visibility = View.GONE
+            binding.btnMobileUnlock.alpha = 1f
+        }.start()
+    }
     private val recentChannelIds = mutableListOf<String>()
     private val appleEaseOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     private val appleEaseIn = PathInterpolator(0.4f, 0f, 1f, 1f)
@@ -165,6 +254,16 @@ class MainActivity : AppCompatActivity() {
                 binding.topRightQuickBar.visibility = View.GONE
                 binding.topRightQuickBar.translationY = 0f
             }.start()
+        binding.mobileRightDock.animate().cancel()
+        binding.mobileRightDock.animate()
+            .alpha(0f)
+            .translationX(dpToPx(14f))
+            .setDuration(200L)
+            .setInterpolator(appleEaseIn)
+            .withEndAction {
+                binding.mobileRightDock.visibility = View.GONE
+                binding.mobileRightDock.translationX = 0f
+            }.start()
         binding.hudScrimTop.animate().cancel()
         binding.hudScrimTop.animate().alpha(0f).setDuration(240L).withEndAction {
             binding.hudScrimTop.visibility = View.GONE
@@ -207,6 +306,7 @@ class MainActivity : AppCompatActivity() {
                 showLoadingCurtain(channel, sourceIndex, engineType)
                 val idx = allChannels.indexOfFirst { it.id == channel.id }.takeIf { it >= 0 } ?: currentChannelIndex
                 showOsd(channel, idx, sourceIndex, engineType)
+                if (isManageDialogVisible()) updateManagePlaybackUi()
             }
         }
 
@@ -221,6 +321,9 @@ class MainActivity : AppCompatActivity() {
                 binding.tvOsdQualityBadge.text = quality
                 binding.tvOsdQualityBadge.visibility = View.VISIBLE
             }
+            if (isManageDialogVisible()) updateManagePlaybackUi()
+            val activeIdx = allChannels.indexOfFirst { it.id == channel.id }.takeIf { it >= 0 } ?: currentChannelIndex
+            dualEngine.prewarmAdjacentChannels(allChannels, activeIdx)
         }
 
         override fun onOsdNotice(message: String) {
@@ -258,6 +361,176 @@ class MainActivity : AppCompatActivity() {
                 if (isDrawerVisible()) closeDrawer()
                 playChannelAtIndex(idx)
             }
+        }
+
+        override fun getStatusSnapshot(): LocalWebServer.PlayerStatusSnapshot {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            val favIds = repository.getFavoriteChannelIdsSnapshot()
+            val curIdx = ch?.let { c -> allChannels.indexOfFirst { it.id == c.id }.takeIf { it >= 0 } ?: currentChannelIndex } ?: -1
+            val srcIdx = dualEngine.getCurrentSourceIndex()
+            val engineType = dualEngine.getCurrentEngineType()
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val curVol = if (isMuted) 0 else audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+            val volPct = Math.round((curVol.toFloat() / maxVol.toFloat()) * 100f).coerceIn(0, 100)
+            val bright = readCurrentWindowBrightness()
+            val span = (MobileGestureMath.MAX_BRIGHTNESS - MobileGestureMath.MIN_BRIGHTNESS).coerceAtLeast(0.01f)
+            val brightPct = Math.round(((bright - MobileGestureMath.MIN_BRIGHTNESS) / span) * 100f).coerceIn(0, 100)
+            val remainingMs = (sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+            val sleepRemainMin = if (sleepTimerMinutes > 0 && remainingMs > 0L) {
+                ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+            } else 0
+            val (curProg, nextProg) = ch?.let { repository.getCurrentAndNextProgram(it) } ?: (null to null)
+            val sources = ch?.sources.orEmpty().mapIndexed { idx, s ->
+                LocalWebServer.SourceStatusOption(
+                    index = idx,
+                    label = s.label,
+                    engine = s.engine.name,
+                    health = dualEngine.getSourceHealthLabel(s.url)
+                )
+            }
+            val safeSrcIdx = if (ch != null && ch.sources.isNotEmpty()) srcIdx.coerceIn(0, ch.sources.lastIndex) else 0
+            val activeSource = ch?.sources?.getOrNull(safeSrcIdx)
+            return LocalWebServer.PlayerStatusSnapshot(
+                channelId = ch?.id.orEmpty(),
+                channelName = ch?.name.orEmpty(),
+                channelGroup = ch?.group.orEmpty(),
+                channelNumber = if (curIdx >= 0) curIdx + 1 else 0,
+                totalChannels = allChannels.size,
+                favoriteCount = favIds.size,
+                isFavorite = ch != null && ch.id in favIds,
+                sourceIndex = safeSrcIdx,
+                sourceTotal = ch?.sources?.size ?: 0,
+                sourceLabel = activeSource?.label.orEmpty(),
+                sourceHealth = activeSource?.let { dualEngine.getSourceHealthLabel(it.url) }.orEmpty(),
+                engineType = engineType.name,
+                quality = resolveRealQualityLabel(engineType).orEmpty(),
+                isPaused = dualEngine.isUserPaused(),
+                isMuted = isMuted,
+                isRawMode = dualEngine.webController.isRawMode,
+                volumePercent = volPct,
+                brightnessPercent = brightPct,
+                resizeModeLabel = currentRatioLabel,
+                decoderLabel = dualEngine.getShortDecoderLabel(),
+                webRenderLabel = currentWebRenderLabel,
+                autoTakeoverLabel = dualEngine.getShortAutoNativeTakeoverLabel(),
+                sleepTimerRemainingMinutes = sleepRemainMin,
+                currentProgram = curProg?.title.orEmpty(),
+                nextProgram = nextProg?.title.orEmpty(),
+                sources = sources
+            )
+        }
+
+        override fun getSourceHealthLabel(url: String): String = dualEngine.getSourceHealthLabel(url)
+
+        override fun onRemoteTogglePlayPause() {
+            toggleMobilePlayPause()
+        }
+
+        override fun onRemoteToggleMute() {
+            isMuted = !isMuted
+            dualEngine.exoController.setMuted(isMuted)
+            dualEngine.webController.setMuted(isMuted)
+            updateMuteIconUi()
+            if (isManageDialogVisible()) {
+                updateManagePlaybackUi()
+                syncManageSliders()
+            }
+            showToast(if (isMuted) "已静音" else "已恢复声音")
+        }
+
+        override fun onRemoteSetVolume(percent: Int) {
+            val safePct = percent.coerceIn(0, 100)
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetVol = Math.round((safePct / 100f) * maxVol).coerceIn(0, maxVol)
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
+            if (targetVol > 0 && isMuted) {
+                isMuted = false
+                dualEngine.exoController.setMuted(false)
+                dualEngine.webController.setMuted(false)
+                updateMuteIconUi()
+            } else if (targetVol == 0 && !isMuted) {
+                isMuted = true
+                dualEngine.exoController.setMuted(true)
+                dualEngine.webController.setMuted(true)
+                updateMuteIconUi()
+            }
+            if (isManageDialogVisible()) {
+                updateManagePlaybackUi()
+                syncManageSliders()
+            }
+        }
+
+        override fun onRemoteSetBrightness(percent: Int) {
+            val ratio = percent.coerceIn(0, 100) / 100f
+            val target = MobileGestureMath.MIN_BRIGHTNESS +
+                ratio * (MobileGestureMath.MAX_BRIGHTNESS - MobileGestureMath.MIN_BRIGHTNESS)
+            applyWindowBrightness(target)
+            if (isManageDialogVisible()) syncManageSliders()
+        }
+
+        override fun onRemoteSelectSource(sourceIndex: Int) {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
+            if (sourceIndex in ch.sources.indices) {
+                dualEngine.playChannel(ch, sourceIndex)
+                updateMobilePlayPauseIcon(false)
+                if (isManageDialogVisible()) updateManageTelemetryUi()
+                showToast("已切换至 ${ch.sources[sourceIndex].label}")
+            }
+        }
+
+        override fun onRemoteCycleResizeMode() = cycleResizeModeAndNotify()
+        override fun onRemoteToggleDecoder() = toggleDecoderModeAndNotify()
+
+        override fun onRemoteToggleFavorite(channelId: String): Boolean {
+            val curCh = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            if (curCh != null && curCh.id == channelId) {
+                updateOsdFavoriteIcon()
+            }
+            if (isManageDialogVisible()) updateManageTelemetryUi()
+            return channelId in repository.getFavoriteChannelIdsSnapshot()
+        }
+
+        override fun onRemoteSetSleepTimer(minutes: Int) = setSleepTimerMinutes(minutes)
+
+        override fun onRemoteResetSourceHealth() {
+            dualEngine.resetSourceHealth()
+            if (isManageDialogVisible()) updateManageTelemetryUi()
+            showToast("已重置线路测速")
+        }
+
+        override fun onRemoteTogglePip() {
+            closeQrZoomImmediate()
+            if (isManageDialogVisible()) closeManageDialog()
+            enterPictureInPictureSafe()
+        }
+
+        override fun onRemoteSyncEpg() {
+            if (isManageDialogVisible()) updateManageTelemetryUi()
+        }
+
+        override fun onActiveClientsChanged(activeCount: Int) {
+            lastActiveWebClients = activeCount
+            updateQrStatusTexts()
+        }
+
+        override fun onRemoteCast(channel: Channel, savedToFavorites: Boolean) {
+            closeQrZoomImmediate()
+            if (isManageDialogVisible()) closeManageDialog(stopServer = false)
+            if (isDrawerVisible()) closeDrawerImmediate()
+            if (isSourcePickerVisible()) closeSourcePickerImmediate()
+            if (isNativeImportVisible()) closeNativeImportDialog()
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            dualEngine.playChannel(channel, 0)
+            updateMobilePlayPauseIcon(false)
+            if (isMuted) {
+                dualEngine.exoController.setMuted(true)
+                dualEngine.webController.setMuted(true)
+            }
+            updateRawModeUi()
+            showToast(
+                if (savedToFavorites) "已投屏并收藏：${channel.name}"
+                else "正在全屏播放投屏：${channel.name}"
+            )
         }
     }
 
@@ -336,6 +609,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        sleepTimerMinutes = 0
+        sleepTimerEndElapsedMs = 0L
         mainHandler.removeCallbacksAndMessages(null)
         stopLocalWebServer()
         dualEngine.release()
@@ -364,6 +639,15 @@ class MainActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_RIGHT,
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER -> super.dispatchKeyEvent(event)
+                else -> true
+            }
+        }
+        if (isQrZoomVisible()) {
+            return when (code) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (isDown && event.repeatCount == 0) closeQrZoomDialog()
+                    true
+                }
                 else -> true
             }
         }
@@ -455,7 +739,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isCurrentlyInPip() || isNativeImportVisible() || isManageDialogVisible() || isSourcePickerVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
+        if (isCurrentlyInPip() || isNativeImportVisible() || isQrZoomVisible() || isManageDialogVisible() || isSourcePickerVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
+        if (isScreenLocked) {
+            if (binding.btnMobileUnlock.visibility == View.VISIBLE) {
+                val unlockRect = Rect()
+                binding.btnMobileUnlock.getGlobalVisibleRect(unlockRect)
+                if (unlockRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                    return super.dispatchTouchEvent(ev)
+                }
+            }
+            if (ev.actionMasked == MotionEvent.ACTION_UP) {
+                revealUnlockButtonTemporarily()
+            }
+            return true
+        }
         if (isDrawerVisible()) {
             if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
                 val rect = Rect()
@@ -476,23 +773,102 @@ class MainActivity : AppCompatActivity() {
             }
             return super.dispatchTouchEvent(ev)
         }
+        if (!isTvDevice()) {
+            scaleGestureDetector.onTouchEvent(ev)
+            if (ev.pointerCount > 1 || pinchTriggeredThisGesture) {
+                mainHandler.removeCallbacks(longPressRunnable)
+                mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    pinchTriggeredThisGesture = false
+                    activeVerticalDragMode = null
+                    verticalDragLocked = false
+                }
+                return true
+            }
+        }
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 touchDownX = ev.rawX
                 touchDownY = ev.rawY
                 touchMoved = false
                 longPressTriggered = false
+                activeVerticalDragMode = null
+                verticalDragLocked = false
+                lastAppliedVolumeStep = -1
+                if (!isTvDevice()) {
+                    dragStartBrightness = readCurrentWindowBrightness()
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+                    dragStartVolumeNorm = curVol.toFloat() / maxVol.toFloat()
+                }
                 mainHandler.removeCallbacks(longPressRunnable)
                 mainHandler.postDelayed(longPressRunnable, 550L)
             }
             MotionEvent.ACTION_MOVE -> {
-                if (abs(ev.rawX - touchDownX) > touchSlop || abs(ev.rawY - touchDownY) > touchSlop) {
+                val dx = ev.rawX - touchDownX
+                val dy = ev.rawY - touchDownY
+                if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                     touchMoved = true
                     mainHandler.removeCallbacks(longPressRunnable)
+                }
+                if (!isTvDevice() && !verticalDragLocked && abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.15f) {
+                    val zone = MobileGestureMath.classifyVerticalZone(touchDownX, resources.displayMetrics.widthPixels)
+                    if (zone == MobileGestureMath.VerticalDragMode.BRIGHTNESS ||
+                        zone == MobileGestureMath.VerticalDragMode.VOLUME
+                    ) {
+                        activeVerticalDragMode = zone
+                        verticalDragLocked = true
+                        mainHandler.removeCallbacks(pendingSingleTapRunnable)
+                    }
+                }
+                if (verticalDragLocked) {
+                    when (activeVerticalDragMode) {
+                        MobileGestureMath.VerticalDragMode.BRIGHTNESS -> {
+                            val next = MobileGestureMath.computeAdjustedBrightness(
+                                dragStartBrightness,
+                                dy,
+                                resources.displayMetrics.heightPixels
+                            )
+                            applyWindowBrightness(next)
+                            val pct = (next * 100f).toInt().coerceIn(2, 100)
+                            showMobileGestureHud(R.drawable.ic_mobile_brightness, "亮度 $pct%", pct)
+                            return true
+                        }
+                        MobileGestureMath.VerticalDragMode.VOLUME -> {
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            val nextVol = MobileGestureMath.computeAdjustedVolume(
+                                dragStartVolumeNorm,
+                                dy,
+                                resources.displayMetrics.heightPixels,
+                                maxVol
+                            )
+                            if (nextVol != lastAppliedVolumeStep) {
+                                lastAppliedVolumeStep = nextVol
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                                if (nextVol > 0 && isMuted) {
+                                    isMuted = false
+                                    dualEngine.exoController.setMuted(false)
+                                    dualEngine.webController.setMuted(false)
+                                    updateMuteIconUi()
+                                }
+                            }
+                            val pct = ((nextVol.toFloat() / maxVol.toFloat()) * 100f).toInt().coerceIn(0, 100)
+                            val icon = if (nextVol == 0) R.drawable.ic_apple_volume_off else R.drawable.ic_apple_volume_on
+                            showMobileGestureHud(icon, if (nextVol == 0) "已静音" else "音量 $pct%", pct)
+                            return true
+                        }
+                        else -> Unit
+                    }
                 }
             }
             MotionEvent.ACTION_UP -> {
                 mainHandler.removeCallbacks(longPressRunnable)
+                if (verticalDragLocked) {
+                    activeVerticalDragMode = null
+                    verticalDragLocked = false
+                    scheduleHideMobileGestureHud(900L)
+                    return true
+                }
                 if (longPressTriggered) return true
                 val dx = ev.rawX - touchDownX
                 val dy = ev.rawY - touchDownY
@@ -500,7 +876,7 @@ class MainActivity : AppCompatActivity() {
                 if (dx >= th && abs(dx) > abs(dy) * 1.2f) {
                     mainHandler.removeCallbacks(pendingSingleTapRunnable)
                     performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
-                    openDrawerAtCurrentChannel()
+                    openDrawerAtCurrentChannel(preferAllGroup = true)
                     return true
                 }
                 if (dx <= -th && abs(dx) > abs(dy) * 1.2f) {
@@ -516,8 +892,9 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (!touchMoved) {
-                    val leftZoneLimit = resources.displayMetrics.widthPixels * LEFT_TAP_ZONE_RATIO
-                    if (!isTvDevice() && touchDownX <= leftZoneLimit) {
+                    val width = resources.displayMetrics.widthPixels
+                    val tapZone = MobileGestureMath.classifyTapZone(touchDownX, width)
+                    if (!isTvDevice() && tapZone == MobileGestureMath.TapZone.LEFT_DRAWER) {
                         lastFullscreenTapMs = 0L
                         mainHandler.removeCallbacks(pendingSingleTapRunnable)
                         performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -529,7 +906,15 @@ class MainActivity : AppCompatActivity() {
                         lastFullscreenTapMs = 0L
                         mainHandler.removeCallbacks(pendingSingleTapRunnable)
                         performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
-                        openDrawerAtCurrentChannel()
+                        if (!isTvDevice()) {
+                            if (tapZone == MobileGestureMath.TapZone.RIGHT_CONTROLS) {
+                                switchToNextSource()
+                            } else {
+                                toggleMobilePlayPause()
+                            }
+                        } else {
+                            openDrawerAtCurrentChannel()
+                        }
                     } else {
                         lastFullscreenTapMs = now
                         mainHandler.removeCallbacks(pendingSingleTapRunnable)
@@ -538,7 +923,14 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
             }
-            MotionEvent.ACTION_CANCEL -> mainHandler.removeCallbacks(longPressRunnable)
+            MotionEvent.ACTION_CANCEL -> {
+                mainHandler.removeCallbacks(longPressRunnable)
+                if (verticalDragLocked) {
+                    activeVerticalDragMode = null
+                    verticalDragLocked = false
+                    scheduleHideMobileGestureHud(600L)
+                }
+            }
         }
         return super.dispatchTouchEvent(ev)
     }
@@ -550,6 +942,9 @@ class MainActivity : AppCompatActivity() {
         ) return true
         if (binding.osdContainer.visibility == View.VISIBLE &&
             binding.osdContainer.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+        ) return true
+        if (binding.mobileRightDock.visibility == View.VISIBLE &&
+            binding.mobileRightDock.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
         ) return true
         return false
     }
@@ -715,6 +1110,7 @@ class MainActivity : AppCompatActivity() {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             isMuted = !isMuted
             dualEngine.exoController.setMuted(isMuted)
+            dualEngine.webController.setMuted(isMuted)
             updateMuteIconUi()
             showToast(if (isMuted) "已静音" else "已恢复声音")
             resetOsdTimeout()
@@ -753,11 +1149,52 @@ class MainActivity : AppCompatActivity() {
                 resetOsdTimeout()
             }
         }
+        binding.btnMobilePlayPause.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            toggleMobilePlayPause()
+            resetOsdTimeout()
+        }
+        binding.btnMobileReload.setOnClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return@setOnClickListener
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            binding.btnMobileReload.animate().cancel()
+            binding.btnMobileReload.rotation = 0f
+            binding.btnMobileReload.animate().rotation(360f).setDuration(380L).setInterpolator(appleEaseOut).start()
+            dualEngine.playChannel(ch, dualEngine.getCurrentSourceIndex())
+            updateMobilePlayPauseIcon(false)
+            showMobileGestureHud(R.drawable.ic_apple_reload, "正在刷新信号", null)
+            scheduleHideMobileGestureHud(1100L)
+            resetOsdTimeout()
+        }
+        binding.btnMobileLock.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
+            setScreenLocked(true)
+        }
+        binding.btnMobileUnlock.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            setScreenLocked(false)
+        }
     }
 
     private fun setupManageDialogButtons() {
         binding.manageDialogOverlay.setOnClickListener { closeManageDialog() }
         binding.manageDialogCard.setOnClickListener { /* Consume taps inside card so overlay does not dismiss */ }
+        binding.btnManagePickSource.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            closeManageDialog()
+            openSourcePickerDialog()
+        }
+        binding.btnManageReload.setOnClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return@setOnClickListener
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            binding.btnManageReload.animate().cancel()
+            binding.btnManageReload.rotation = 0f
+            binding.btnManageReload.animate().rotation(360f).setDuration(380L).setInterpolator(appleEaseOut).start()
+            dualEngine.playChannel(ch, dualEngine.getCurrentSourceIndex())
+            updateMobilePlayPauseIcon(false)
+            updateManageTelemetryUi()
+            showToast("正在重载 ${ch.name}")
+        }
         binding.btnManageRatio.setOnClickListener {
             cycleResizeModeAndNotify()
         }
@@ -770,6 +1207,82 @@ class MainActivity : AppCompatActivity() {
         binding.btnManageWebSniff.setOnClickListener {
             toggleWebSniffModeAndNotify()
         }
+        binding.btnManageMute.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            isMuted = !isMuted
+            dualEngine.exoController.setMuted(isMuted)
+            dualEngine.webController.setMuted(isMuted)
+            updateMuteIconUi()
+            updateManagePlaybackUi()
+            syncManageSliders()
+            showToast(if (isMuted) "已静音" else "已恢复声音")
+        }
+        binding.btnManagePip.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            closeManageDialog()
+            enterPictureInPictureSafe()
+        }
+        binding.sbManageVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isUpdatingManageSliders) return
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val targetVol = Math.round((progress / 100f) * maxVol).coerceIn(0, maxVol)
+                if (fromUser) {
+                    runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
+                    if (targetVol > 0 && isMuted) {
+                        isMuted = false
+                        dualEngine.exoController.setMuted(false)
+                        dualEngine.webController.setMuted(false)
+                        updateMuteIconUi()
+                        binding.btnManageMute.text = "声音：开"
+                    } else if (targetVol == 0 && !isMuted) {
+                        isMuted = true
+                        dualEngine.exoController.setMuted(true)
+                        dualEngine.webController.setMuted(true)
+                        updateMuteIconUi()
+                        binding.btnManageMute.text = "声音：静音"
+                    }
+                }
+                binding.tvManageVolValue.text = "${progress}%"
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        binding.sbManageBrightness.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (isUpdatingManageSliders) return
+                val ratio = progress.coerceIn(0, 100) / 100f
+                val target = MobileGestureMath.MIN_BRIGHTNESS +
+                    ratio * (MobileGestureMath.MAX_BRIGHTNESS - MobileGestureMath.MIN_BRIGHTNESS)
+                if (fromUser) applyWindowBrightness(target)
+                binding.tvManageBrightValue.text = "${progress}%"
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        binding.btnSleepOff.setOnClickListener { setSleepTimerMinutes(0) }
+        binding.btnSleep15.setOnClickListener { setSleepTimerMinutes(15) }
+        binding.btnSleep30.setOnClickListener { setSleepTimerMinutes(30) }
+        binding.btnSleep60.setOnClickListener { setSleepTimerMinutes(60) }
+        binding.ivQrCode.setOnClickListener {
+            openQrZoomDialog()
+        }
+        binding.qrZoomOverlay.setOnClickListener { closeQrZoomDialog() }
+        binding.qrZoomCard.setOnClickListener { /* Consume taps inside card */ }
+        binding.btnCloseQrZoom.setOnClickListener { closeQrZoomDialog() }
+        val copyLanUrl = {
+            val url = lastLanServerUrl.ifBlank { binding.tvServerUrl.text?.toString()?.trim().orEmpty() }
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("TiviAuto 管理地址", url))
+                performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                showToast("已复制管理地址")
+            }
+        }
+        binding.tvServerUrl.setOnClickListener { copyLanUrl() }
+        binding.tvQrZoomUrl.setOnClickListener { copyLanUrl() }
         binding.btnToggleRawMode.setOnClickListener {
             toggleRawMode()
             updateRawModeUi()
@@ -780,6 +1293,7 @@ class MainActivity : AppCompatActivity() {
                 val res = repository.syncSubscriptions()
                 launch { runCatching { repository.syncEpg() } }
                 mainHandler.post {
+                    updateManageTelemetryUi()
                     binding.tvManageHint.text = if (res.success) {
                         "同步完成：订阅 ${res.subscriptionChannelCount} 频道，总计 ${res.totalChannelCount} 频道"
                     } else {
@@ -787,6 +1301,13 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+        binding.btnManageResetHealth.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            dualEngine.resetSourceHealth()
+            updateManageTelemetryUi()
+            binding.tvManageHint.text = "已清除历史测速与冷却状态"
+            showToast("已重置线路测速")
         }
         binding.btnOpenNativeImport.setOnClickListener {
             closeManageDialog()
@@ -796,6 +1317,7 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch(Dispatchers.IO) {
                 repository.resetToDefaults()
                 mainHandler.post {
+                    updateManageTelemetryUi()
                     binding.tvManageHint.text = "已恢复默认内置源"
                     showToast("已恢复默认源")
                 }
@@ -1140,7 +1662,9 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    isScreenLocked -> setScreenLocked(false)
                     isNativeImportVisible() -> closeNativeImportDialog()
+                    isQrZoomVisible() -> closeQrZoomDialog()
                     isSourcePickerVisible() -> closeSourcePickerDialog()
                     isManageDialogVisible() -> closeManageDialog()
                     isDrawerVisible() -> closeDrawer()
@@ -1217,7 +1741,11 @@ class MainActivity : AppCompatActivity() {
         val ch = allChannels[safeIdx]
         recordRecentChannel(ch.id)
         dualEngine.playChannel(ch, 0)
-        if (isMuted) dualEngine.exoController.setMuted(true)
+        updateMobilePlayPauseIcon(false)
+        if (isMuted) {
+            dualEngine.exoController.setMuted(true)
+            dualEngine.webController.setMuted(true)
+        }
         updateRawModeUi()
         lifecycleScope.launch(Dispatchers.IO) { repository.updateLastChannelId(ch.id) }
     }
@@ -1230,7 +1758,7 @@ class MainActivity : AppCompatActivity() {
         val ch = allChannels[next]
         showOsd(ch, next, 0, ch.sources.firstOrNull()?.engine ?: EngineType.AUTO)
         mainHandler.removeCallbacks(channelSwitchRunnable)
-        mainHandler.postDelayed(channelSwitchRunnable, 300L)
+        mainHandler.postDelayed(channelSwitchRunnable, 180L)
     }
 
     private fun stepChannelImmediate(delta: Int) {
@@ -1274,6 +1802,7 @@ class MainActivity : AppCompatActivity() {
         hideOsdImmediate()
         closeDrawerImmediate()
         closeSourcePickerImmediate()
+        closeQrZoomImmediate()
         isManageClosing = false
         binding.manageDialogOverlay.animate().cancel()
         binding.manageDialogCard.animate().cancel()
@@ -1297,6 +1826,12 @@ class MainActivity : AppCompatActivity() {
         binding.numericJumpCard.animate().cancel()
         binding.numericJumpCard.visibility = View.GONE
         binding.rawModeBadge.visibility = View.GONE
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        binding.mobileGestureHud.animate().cancel()
+        binding.mobileGestureHud.visibility = View.GONE
+        mainHandler.removeCallbacks(hideUnlockBtnRunnable)
+        binding.btnMobileUnlock.animate().cancel()
+        binding.btnMobileUnlock.visibility = View.GONE
         binding.tvCurtainLogo.animate().cancel()
         binding.overlayLoadingCurtain.animate().cancel()
         binding.overlayLoadingCurtain.visibility = View.GONE
@@ -1492,7 +2027,12 @@ class MainActivity : AppCompatActivity() {
         if (ch.sources.isEmpty()) return
         val activeSrcIdx = dualEngine.getCurrentSourceIndex().coerceIn(0, ch.sources.lastIndex)
         val entries = ch.sources.mapIndexed { i, src ->
-            SourcePickerEntry(index = i, source = src, isActive = i == activeSrcIdx)
+            SourcePickerEntry(
+                index = i,
+                source = src,
+                isActive = i == activeSrcIdx,
+                healthLabel = dualEngine.getSourceHealthLabel(src.url)
+            )
         }
         binding.tvSourcePickerTitle.text = ch.name
         binding.tvSourcePickerSubtitle.text = "共 ${ch.sources.size} 条线路 · 点击立即切换"
@@ -1778,6 +2318,10 @@ class MainActivity : AppCompatActivity() {
         if (isCurrentlyInPip()) return
         hideOsdImmediate()
         isManageClosing = false
+        val targetWidth = minOf(dpToPx(680f).toInt(), (resources.displayMetrics.widthPixels * 0.94f).toInt())
+        binding.manageDialogCard.layoutParams = binding.manageDialogCard.layoutParams.apply {
+            width = targetWidth
+        }
         binding.manageDialogOverlay.animate().cancel()
         binding.manageDialogCard.animate().cancel()
         binding.manageDialogOverlay.alpha = 0f
@@ -1790,6 +2334,8 @@ class MainActivity : AppCompatActivity() {
         binding.manageDialogCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(250L).setInterpolator(appleEaseOut).start()
         updateRawModeUi()
         updateManagePlaybackUi()
+        syncManageSliders()
+        updateManageSleepTimerUi()
         startLocalWebServer()
         binding.manageDialogCard.postDelayed({
             if (isManageDialogVisible()) binding.btnToggleRawMode.requestFocus()
@@ -1829,9 +2375,97 @@ class MainActivity : AppCompatActivity() {
         binding.btnQuickDecoder.text = dualEngine.getShortDecoderLabel()
         binding.btnManageWebRender.text = currentWebRenderLabel
         binding.btnManageWebSniff.text = dualEngine.getShortAutoNativeTakeoverLabel()
+        binding.btnManageMute.text = if (isMuted) "声音：静音" else "声音：开"
+        updateManageTelemetryUi()
     }
 
-    private fun closeManageDialog() {
+    private fun updateManageTelemetryUi() {
+        val favCount = repository.getFavoriteChannelIdsSnapshot().size
+        binding.tvManageStats.text = "${allChannels.size} 频道 · ${favCount} 收藏"
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+        if (ch == null) {
+            binding.ivManageChannelLogo.text = ""
+            binding.tvManageChannelName.text = "当前未播放"
+            binding.tvManageHealthPill.text = "待测速"
+            binding.tvManageNowPlaying.text = "等待连接直播信号..."
+            return
+        }
+        binding.ivManageChannelLogo.text = ""
+        binding.ivManageChannelLogo.contentDescription = ch.name
+        binding.ivManageChannelLogo.background = ChannelLogoDrawable.forChannel(
+            channel = ch,
+            cornerRatio = 0.28f,
+            highlightRim = true
+        )
+        binding.tvManageChannelName.text = ch.name
+        val total = ch.sources.size.coerceAtLeast(1)
+        val idx = dualEngine.getCurrentSourceIndex().coerceIn(0, total - 1)
+        val src = ch.sources.getOrNull(idx)
+        val health = src?.let { dualEngine.getSourceHealthLabel(it.url) }.orEmpty().ifBlank { "待测速" }
+        binding.tvManageHealthPill.text = health
+        val engineType = dualEngine.getCurrentEngineType()
+        val quality = resolveRealQualityLabel(engineType)
+        binding.tvManageNowPlaying.text = "线路 ${idx + 1}/$total · ${engineType.name}${quality?.let { " · $it" }.orEmpty()}"
+    }
+
+    private fun syncManageSliders() {
+        isUpdatingManageSliders = true
+        try {
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val curVol = if (isMuted) 0 else audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+            val volPct = Math.round((curVol.toFloat() / maxVol.toFloat()) * 100f).coerceIn(0, 100)
+            binding.sbManageVolume.progress = volPct
+            binding.tvManageVolValue.text = "${volPct}%"
+
+            val bright = readCurrentWindowBrightness()
+            val span = (MobileGestureMath.MAX_BRIGHTNESS - MobileGestureMath.MIN_BRIGHTNESS).coerceAtLeast(0.01f)
+            val brightPct = Math.round(((bright - MobileGestureMath.MIN_BRIGHTNESS) / span) * 100f).coerceIn(0, 100)
+            binding.sbManageBrightness.progress = brightPct
+            binding.tvManageBrightValue.text = "${brightPct}%"
+        } finally {
+            isUpdatingManageSliders = false
+        }
+    }
+
+    private fun setSleepTimerMinutes(minutes: Int) {
+        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        mainHandler.removeCallbacks(sleepTimerTickRunnable)
+        sleepTimerMinutes = minutes
+        if (minutes <= 0) {
+            sleepTimerEndElapsedMs = 0L
+            updateManageSleepTimerUi()
+            showToast("已关闭定时")
+        } else {
+            sleepTimerEndElapsedMs = SystemClock.elapsedRealtime() + minutes * 60_000L
+            updateManageSleepTimerUi()
+            mainHandler.postDelayed(sleepTimerTickRunnable, 15_000L)
+            showToast("将在 ${minutes} 分钟后暂停播放")
+        }
+    }
+
+    private fun updateManageSleepTimerUi() {
+        val remainingMs = (sleepTimerEndElapsedMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+        binding.tvManageSleepStatus.text = if (sleepTimerMinutes <= 0 || remainingMs <= 0L) {
+            "未开启"
+        } else {
+            val remainMin = ((remainingMs + 59_999L) / 60_000L).coerceAtLeast(1L)
+            "约 ${remainMin} 分钟后暂停"
+        }
+        val activeChoice = if (sleepTimerEndElapsedMs > SystemClock.elapsedRealtime()) sleepTimerMinutes else 0
+        listOf(
+            0 to binding.btnSleepOff,
+            15 to binding.btnSleep15,
+            30 to binding.btnSleep30,
+            60 to binding.btnSleep60
+        ).forEach { (value, button) ->
+            val selected = value == activeChoice
+            button.setBackgroundResource(
+                if (selected) R.drawable.bg_focus_button_primary else R.drawable.bg_focus_button
+            )
+        }
+    }
+
+    private fun closeManageDialog(stopServer: Boolean = true) {
         if (binding.manageDialogOverlay.visibility != View.VISIBLE || isManageClosing) return
         isManageClosing = true
         binding.manageDialogOverlay.animate().cancel()
@@ -1845,7 +2479,62 @@ class MainActivity : AppCompatActivity() {
             binding.manageDialogCard.scaleX = 1f
             binding.manageDialogCard.scaleY = 1f
         }.start()
-        stopLocalWebServer()
+        closeQrZoomImmediate()
+        if (stopServer) stopLocalWebServer()
+    }
+
+    private fun openQrZoomDialog() {
+        val qr = lastQrBitmap ?: return
+        performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+        binding.ivQrZoomImage.setImageBitmap(qr)
+        binding.tvQrZoomUrl.text = lastLanServerUrl.ifBlank { binding.tvServerUrl.text }
+        updateQrStatusTexts()
+        binding.qrZoomOverlay.animate().cancel()
+        binding.qrZoomCard.animate().cancel()
+        binding.qrZoomOverlay.alpha = 0f
+        binding.qrZoomCard.scaleX = 0.92f
+        binding.qrZoomCard.scaleY = 0.92f
+        binding.qrZoomOverlay.visibility = View.VISIBLE
+        binding.qrZoomOverlay.bringToFront()
+        binding.qrZoomOverlay.animate().alpha(1f).setDuration(180L).setInterpolator(appleEaseOut).start()
+        binding.qrZoomCard.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(appleEaseOut).start()
+        binding.btnCloseQrZoom.requestFocus()
+    }
+
+    private fun closeQrZoomDialog() {
+        if (!isQrZoomVisible()) return
+        binding.qrZoomOverlay.animate().cancel()
+        binding.qrZoomCard.animate().cancel()
+        binding.qrZoomCard.animate().scaleX(0.94f).scaleY(0.94f).setDuration(140L).setInterpolator(appleEaseIn).start()
+        binding.qrZoomOverlay.animate().alpha(0f).setDuration(150L).setInterpolator(appleEaseIn).withEndAction {
+            closeQrZoomImmediate()
+        }.start()
+    }
+
+    private fun closeQrZoomImmediate() {
+        binding.qrZoomOverlay.animate().cancel()
+        binding.qrZoomCard.animate().cancel()
+        binding.qrZoomOverlay.visibility = View.GONE
+        binding.qrZoomOverlay.alpha = 1f
+        binding.qrZoomCard.scaleX = 1f
+        binding.qrZoomCard.scaleY = 1f
+    }
+
+    private fun updateQrStatusTexts() {
+        val active = lastActiveWebClients
+        if (lastLanServerUrl.isNotBlank()) {
+            val statusLine = if (active > 0) {
+                "服务运行中 · 已连接 $active 台管理设备"
+            } else {
+                "同 Wi-Fi 轻点二维码放大 · 点链接复制"
+            }
+            binding.tvManageHint.text = statusLine
+            binding.tvQrZoomStatus.text = if (active > 0) {
+                "已连接 $active 台管理设备 · 实时双向同步中"
+            } else {
+                "同 Wi-Fi 手机扫码即可遥控与管理频道"
+            }
+        }
     }
 
     private fun startLocalWebServer() {
@@ -1854,15 +2543,21 @@ class MainActivity : AppCompatActivity() {
             runCatching { LocalWebServer.startAvailable(applicationContext, repository, remoteControlListener, LocalWebServer.DEFAULT_PORT) }
                 .onSuccess { server ->
                     val url = NetworkUtils.buildLanServerUrl(applicationContext, server.boundPort)
-                    val qr = NetworkUtils.generateQrCodeBitmap(url, 512)
+                    val qr = NetworkUtils.generateQrCodeBitmap(url, 640)
                     mainHandler.post {
                         if (!isManageDialogVisible()) {
                             server.stop()
                             return@post
                         }
                         localWebServer = server
+                        lastLanServerUrl = url
+                        lastQrBitmap = qr
+                        lastActiveWebClients = 0
                         binding.tvServerUrl.text = url
+                        binding.tvQrZoomUrl.text = url
                         binding.ivQrCode.setImageBitmap(qr)
+                        binding.ivQrZoomImage.setImageBitmap(qr)
+                        updateQrStatusTexts()
                     }
                 }.onFailure {
                     mainHandler.post { binding.tvServerUrl.text = "服务启动失败: ${it.message}" }
@@ -1873,6 +2568,7 @@ class MainActivity : AppCompatActivity() {
     private fun stopLocalWebServer() {
         val s = localWebServer ?: return
         localWebServer = null
+        lastActiveWebClients = 0
         lifecycleScope.launch(Dispatchers.IO) { runCatching { s.stop() } }
     }
 
@@ -1903,16 +2599,8 @@ class MainActivity : AppCompatActivity() {
         binding.overlayLoadingCurtain.animate().cancel()
         binding.overlayLoadingCurtain.alpha = 1f
         binding.overlayLoadingCurtain.visibility = View.VISIBLE
-        binding.tvCurtainLogo.text = ChannelAdapter.buildLogoMonogram(channel.name)
-        binding.tvCurtainChannelName.text = channel.name
-        val total = channel.sources.size.coerceAtLeast(1)
-        val idx = sourceIndex.coerceIn(0, total - 1)
-        binding.tvCurtainSourceInfo.text = "${channel.sources.getOrNull(idx)?.label ?: "线路${idx + 1}"} (${idx + 1}/$total) · ${engineType.name}"
-        binding.curtainSpinner.visibility = View.VISIBLE
+        binding.curtainCenterContent.visibility = View.GONE
         binding.tvCurtainLogo.animate().cancel()
-        binding.tvCurtainLogo.scaleX = 0.94f
-        binding.tvCurtainLogo.scaleY = 0.94f
-        binding.tvCurtainLogo.animate().scaleX(1f).scaleY(1f).setDuration(320L).setInterpolator(appleEaseOut).start()
     }
 
     private fun fadeOutLoadingCurtain() {
@@ -1930,7 +2618,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (binding.overlayLoadingCurtain.visibility == View.VISIBLE) {
-            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(140L).withEndAction {
+            binding.overlayLoadingCurtain.animate().alpha(0f).setDuration(90L).withEndAction {
                 if (gen == curtainGeneration) {
                     binding.overlayLoadingCurtain.alpha = 1f
                     binding.overlayLoadingCurtain.visibility = View.GONE
@@ -1950,12 +2638,104 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun toggleHudVisibility() {
-        if (binding.osdContainer.visibility == View.VISIBLE || binding.topRightQuickBar.visibility == View.VISIBLE) {
+        if (binding.osdContainer.visibility == View.VISIBLE ||
+            binding.topRightQuickBar.visibility == View.VISIBLE ||
+            binding.mobileRightDock.visibility == View.VISIBLE
+        ) {
             mainHandler.removeCallbacks(hideOsdRunnable)
             hideOsdRunnable.run()
         } else {
             showCurrentOsd()
         }
+    }
+
+    private fun toggleMobilePlayPause() {
+        val paused = dualEngine.toggleUserPlayPause()
+        updateMobilePlayPauseIcon(paused)
+        showMobileGestureHud(
+            iconRes = if (paused) R.drawable.ic_mobile_pause else R.drawable.ic_mobile_play,
+            label = if (paused) "已暂停" else "继续播放",
+            progress = null
+        )
+        scheduleHideMobileGestureHud(1100L)
+    }
+
+    private fun updateMobilePlayPauseIcon(paused: Boolean) {
+        binding.btnMobilePlayPause.setImageResource(
+            if (paused) R.drawable.ic_mobile_play else R.drawable.ic_mobile_pause
+        )
+        binding.btnMobilePlayPause.contentDescription = if (paused) "继续播放" else "暂停播放"
+    }
+
+    private fun setScreenLocked(locked: Boolean) {
+        isScreenLocked = locked
+        if (locked) {
+            hideOsdImmediate()
+            revealUnlockButtonTemporarily()
+            showMobileGestureHud(R.drawable.ic_mobile_lock, "触控已锁定", null)
+            scheduleHideMobileGestureHud(1200L)
+        } else {
+            mainHandler.removeCallbacks(hideUnlockBtnRunnable)
+            binding.btnMobileUnlock.animate().cancel()
+            binding.btnMobileUnlock.visibility = View.GONE
+            binding.btnMobileUnlock.alpha = 1f
+            showMobileGestureHud(R.drawable.ic_mobile_unlock, "已解锁触控", null)
+            scheduleHideMobileGestureHud(1000L)
+            showCurrentOsd()
+        }
+    }
+
+    private fun revealUnlockButtonTemporarily() {
+        mainHandler.removeCallbacks(hideUnlockBtnRunnable)
+        binding.btnMobileUnlock.animate().cancel()
+        if (binding.btnMobileUnlock.visibility != View.VISIBLE) {
+            binding.btnMobileUnlock.alpha = 0f
+            binding.btnMobileUnlock.visibility = View.VISIBLE
+        }
+        binding.btnMobileUnlock.bringToFront()
+        binding.btnMobileUnlock.animate().alpha(1f).setDuration(140L).start()
+        mainHandler.postDelayed(hideUnlockBtnRunnable, 3200L)
+    }
+
+    private fun showMobileGestureHud(iconRes: Int, label: String, progress: Int?) {
+        if (isCurrentlyInPip()) return
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        binding.ivMobileGestureIcon.setImageResource(iconRes)
+        binding.tvMobileGestureLabel.text = label
+        if (progress != null) {
+            binding.pbMobileGesture.progress = progress.coerceIn(0, 100)
+            binding.pbMobileGesture.visibility = View.VISIBLE
+        } else {
+            binding.pbMobileGesture.visibility = View.GONE
+        }
+        binding.mobileGestureHud.animate().cancel()
+        if (binding.mobileGestureHud.visibility != View.VISIBLE) {
+            binding.mobileGestureHud.alpha = 0f
+            binding.mobileGestureHud.visibility = View.VISIBLE
+        }
+        binding.mobileGestureHud.bringToFront()
+        binding.mobileGestureHud.animate().alpha(1f).setDuration(110L).start()
+    }
+
+    private fun scheduleHideMobileGestureHud(delayMs: Long) {
+        mainHandler.removeCallbacks(hideGestureHudRunnable)
+        mainHandler.postDelayed(hideGestureHudRunnable, delayMs)
+    }
+
+    private fun readCurrentWindowBrightness(): Float {
+        val current = window.attributes.screenBrightness
+        if (current in 0f..1f) return current.coerceIn(MobileGestureMath.MIN_BRIGHTNESS, MobileGestureMath.MAX_BRIGHTNESS)
+        val sysBrightness = runCatching {
+            android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrDefault(140)
+        return (sysBrightness / 255f).coerceIn(MobileGestureMath.MIN_BRIGHTNESS, MobileGestureMath.MAX_BRIGHTNESS)
+    }
+
+    private fun applyWindowBrightness(value: Float) {
+        val clamped = value.coerceIn(MobileGestureMath.MIN_BRIGHTNESS, MobileGestureMath.MAX_BRIGHTNESS)
+        val lp = window.attributes
+        lp.screenBrightness = clamped
+        window.attributes = lp
     }
 
     private fun updateOsdFavoriteIcon(overrideFav: Boolean? = null) {
@@ -1991,21 +2771,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOsd(channel: Channel, globalIndex: Int, sourceIndex: Int, engineType: EngineType, notice: String? = null) {
         if (isCurrentlyInPip()) return
-        binding.osdContainer.layoutParams.width = minOf(dpToPx(204f).toInt(), (resources.displayMetrics.widthPixels * 0.40f).toInt())
+        binding.osdContainer.layoutParams.width = minOf(dpToPx(312f).toInt(), (resources.displayMetrics.widthPixels * 0.56f).toInt())
         val total = channel.sources.size.coerceAtLeast(1)
         val idx = sourceIndex.coerceIn(0, total - 1)
         binding.tvOsdClock.text = clockFormat.format(Date())
         binding.tvOsdNumber.text = String.format(Locale.US, "%03d", globalIndex + 1)
-        binding.tvOsdLogo.text = ChannelAdapter.buildLogoMonogram(channel.name)
-        val (osdStart, osdEnd, osdStroke) = ChannelAdapter.resolveBadgeColors(channel)
-        val osdDensity = resources.displayMetrics.density
-        binding.tvOsdLogo.background = android.graphics.drawable.GradientDrawable(
-            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(osdStart, osdEnd)
-        ).apply {
-            cornerRadius = 9f * osdDensity
-            setStroke((0.75f * osdDensity).toInt().coerceAtLeast(1), osdStroke)
-        }
+        binding.tvOsdLogo.text = ""
+        binding.tvOsdLogo.contentDescription = channel.name
+        binding.tvOsdLogo.background = ChannelLogoDrawable.forChannel(
+            channel = channel,
+            cornerRatio = 0.28f,
+            highlightRim = true
+        )
         binding.tvOsdChannelName.text = channel.name
         binding.tvOsdGroup.text = channel.group
         binding.tvOsdSourceBadge.text = if (total > 1) "${idx + 1}/$total ▾" else engineType.name
@@ -2044,9 +2821,25 @@ class MainActivity : AppCompatActivity() {
         fadeScrimIn(binding.hudScrimTop)
         fadeScrimIn(binding.hudScrimBottom)
         slideInView(binding.osdContainer, dpToPx(14f))
-        if (binding.numericJumpCard.visibility != View.VISIBLE) {
+        if (binding.numericJumpCard.visibility != View.VISIBLE || numericBuffer.isEmpty()) {
             slideInView(binding.topRightQuickBar, -dpToPx(14f))
             binding.topRightQuickBar.bringToFront()
+        }
+        if (!isTvDevice() && !isScreenLocked) {
+            updateMobilePlayPauseIcon(dualEngine.isUserPaused())
+            binding.mobileRightDock.animate().cancel()
+            if (binding.mobileRightDock.visibility != View.VISIBLE) {
+                binding.mobileRightDock.alpha = 0f
+                binding.mobileRightDock.translationX = dpToPx(14f)
+                binding.mobileRightDock.visibility = View.VISIBLE
+            }
+            binding.mobileRightDock.bringToFront()
+            binding.mobileRightDock.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setDuration(220L)
+                .setInterpolator(appleEaseOut)
+                .start()
         }
         mainHandler.removeCallbacks(clockTickRunnable)
         mainHandler.postDelayed(clockTickRunnable, 30_000L)
@@ -2104,6 +2897,10 @@ class MainActivity : AppCompatActivity() {
         binding.topRightQuickBar.visibility = View.GONE
         binding.topRightQuickBar.alpha = 1f
         binding.topRightQuickBar.translationY = 0f
+        binding.mobileRightDock.animate().cancel()
+        binding.mobileRightDock.visibility = View.GONE
+        binding.mobileRightDock.alpha = 1f
+        binding.mobileRightDock.translationX = 0f
     }
 
     private fun performAppleHaptic(feedbackConstant: Int) {
@@ -2123,6 +2920,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isDrawerVisible() = binding.drawerPanel.visibility == View.VISIBLE
     private fun isManageDialogVisible() = binding.manageDialogOverlay.visibility == View.VISIBLE
+    private fun isQrZoomVisible() = binding.qrZoomOverlay.visibility == View.VISIBLE
     private fun isNativeImportVisible() = binding.nativeImportOverlay.visibility == View.VISIBLE
     private fun isSourcePickerVisible() = binding.sourcePickerOverlay.visibility == View.VISIBLE
 
