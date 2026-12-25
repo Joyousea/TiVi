@@ -612,6 +612,36 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `YouTube anti-restriction helpers handle visitorData, SAPISIDHASH, embed HTML, and UA alignment`() {
+        val yt = com.example.player.YouTubeStreamResolver
+
+        val htmlWithVisitor = """<script>ytcfg.set({"VISITOR_DATA":"CgtZc2d4YWIxMjM0NTY3ODk%3D","LOGGED_IN":false});</script>"""
+        assertEquals("CgtZc2d4YWIxMjM0NTY3ODk%3D", yt.extractVisitorDataFromHtml(htmlWithVisitor))
+
+        val cookie = "VISITOR_INFO1_LIVE=abc; SAPISID=12345/abcdef; __Secure-3PAPISID=98765/zyxwv; PREF=tz=Asia.Taipei"
+        assertEquals("98765/zyxwv", yt.extractSapisidFromCookie(cookie))
+        val hash = yt.computeSapisidHash("98765/zyxwv", "https://www.youtube.com", 1700000000L)
+        assertTrue(hash.startsWith("SAPISIDHASH 1700000000_"))
+        assertEquals("SAPISIDHASH 1700000000_".length + 40, hash.length)
+
+        assertEquals("https://m.youtube.com/watch?v=gCNeDWCI0vo", yt.buildMobileWatchUrl("gCNeDWCI0vo"))
+        val embedHtml = yt.buildEmbedHtmlWrapper("gCNeDWCI0vo")
+        assertTrue(embedHtml.contains("youtube-nocookie.com/embed/gCNeDWCI0vo"))
+        assertTrue(embedHtml.contains("strict-origin-when-cross-origin"))
+        assertEquals("", yt.buildEmbedHtmlWrapper("invalid"))
+
+        val rawWvUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
+        val mobileAligned = WebViewController.alignMobileUserAgent(rawWvUa)
+        assertFalse(mobileAligned.contains("; wv"))
+        assertFalse(mobileAligned.contains("Version/4.0"))
+        assertTrue(mobileAligned.contains("Chrome/134.0.6998.135"))
+
+        val desktopAligned = WebViewController.alignDesktopUserAgent(rawWvUa)
+        assertTrue(desktopAligned.contains("Windows NT 10.0"))
+        assertTrue(desktopAligned.contains("Chrome/134.0.0.0"))
+    }
+
+    @Test
     fun `SourceHealthTracker ranks faster healthy sources first, penalizes jitter, and cools down failures`() {
         var now = 1_000_000L
         val tracker = com.example.player.SourceHealthTracker { now }

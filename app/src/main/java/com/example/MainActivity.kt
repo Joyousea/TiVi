@@ -395,6 +395,9 @@ class MainActivity : AppCompatActivity() {
             val msg = reason.lineSequence().firstOrNull().orEmpty().trim().take(28).ifBlank { "线路异常" }
             val idx = allChannels.indexOfFirst { it.id == channel.id }.takeIf { it >= 0 } ?: currentChannelIndex
             showOsd(channel, idx, dualEngine.getCurrentSourceIndex(), dualEngine.getCurrentEngineType(), msg)
+            if (isYouTubeLoginRestriction(reason, channel) && !isFinishing && !isDestroyed) {
+                maybeShowYouTubeUnlockDialog(channel)
+            }
         }
     }
 
@@ -3539,11 +3542,41 @@ class MainActivity : AppCompatActivity() {
         showToast(if (t) "已开启原始网页模式" else "已退出原始网页模式")
     }
 
+    private val promptedYouTubeUnlockIds = HashSet<String>()
+
+    private fun isYouTubeLoginRestriction(reason: String, channel: Channel): Boolean {
+        val hasYtSource = channel.sources.any { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
+        return hasYtSource && (reason.contains("需验证登录") || reason.contains("人机验证") || reason.contains("受限"))
+    }
+
+    private fun maybeShowYouTubeUnlockDialog(channel: Channel) {
+        if (!promptedYouTubeUnlockIds.add(channel.id)) return
+        AlertDialog.Builder(this)
+            .setTitle("YouTube 需要验证解锁")
+            .setMessage("当前网络触发了 YouTube 登录/人机验证。点击“去登录解锁”将在手机版网页中打开，完成一次登录后所有 YouTube 频道均可自动恢复高清直连。")
+            .setPositiveButton("去登录解锁") { _, _ ->
+                dualEngine.openYouTubeLoginMode()
+                updateRawModeUi()
+                showToast("登录后按返回键即可自动恢复全屏播放")
+            }
+            .setNegativeButton("暂不处理", null)
+            .show()
+    }
+
     private fun exitRawMode() {
         if (dualEngine.webController.isRawMode) {
-            dualEngine.webController.setRawMode(false, true)
+            dualEngine.webController.flushCookies()
+            val curCh = dualEngine.getCurrentChannel()
+            val onYouTube = curCh?.sources?.any { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) } == true
+            dualEngine.webController.setRawMode(false, reloadCurrent = !onYouTube)
             updateRawModeUi()
-            showToast("已恢复自动全屏模式")
+            if (onYouTube) {
+                promptedYouTubeUnlockIds.clear()
+                dualEngine.notifyYouTubeAuthUpdated()
+                showToast("已同步登录状态并重新解析 YouTube")
+            } else {
+                showToast("已恢复自动全屏模式")
+            }
         }
     }
 

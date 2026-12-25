@@ -91,6 +91,8 @@ class WebViewController(
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
     @Volatile private var activeVideoObjectFit: String = "contain"
     @Volatile private var latestScripts: List<UserScript> = emptyList()
+    @Volatile private var isEmbeddedHtmlMode: Boolean = false
+    @Volatile private var systemDefaultUa: String = ""
 
     private val sniffEmittedForSession = AtomicBoolean(false)
     private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
@@ -116,6 +118,7 @@ class WebViewController(
                 setAcceptThirdPartyCookies(webView, true)
             }
         }
+        systemDefaultUa = runCatching { WebSettings.getDefaultUserAgent(webView.context) }.getOrDefault("")
         activeUserAgent = resolveUserAgent("")
         webView.settings.apply {
             javaScriptEnabled = true
@@ -154,7 +157,7 @@ class WebViewController(
                 if (request != null && !request.isForMainFrame) {
                     val uri = request.url
                     if (uri != null) {
-                        if (!isRawMode) {
+                        if (!isRawMode && !isEmbeddedHtmlMode) {
                             val blockStatus = getBlockedResourceResponse(uri)
                             if (blockStatus != null) return blockStatus
                         }
@@ -193,8 +196,13 @@ class WebViewController(
                 runOnMainImmediate {
                     if (session != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
                     currentUrl = targetUrl
-                    // Inject scripts only after page load completes (matches the proven no-artifact baseline; avoids racing player init).
-                    injectAppropriateScripts(session, targetUrl)
+                    if (YouTubeStreamResolver.isYouTubeUrl(targetUrl)) {
+                        runCatching { CookieManager.getInstance().flush() }
+                    }
+                    if (!isEmbeddedHtmlMode) {
+                        // Inject scripts only after page load completes (matches the proven no-artifact baseline; avoids racing player init).
+                        injectAppropriateScripts(session, targetUrl)
+                    }
                     if (isRawMode) notifyFirstFrameOnce(session)
                 }
             }
@@ -202,7 +210,7 @@ class WebViewController(
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 val targetUrl = url.orEmpty()
-                if (isRawMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
+                if (isRawMode || isEmbeddedHtmlMode || targetUrl.isBlank() || targetUrl == ABOUT_BLANK) return
                 val previous = currentUrl
                 if (targetUrl == previous) return
                 if (shouldReinjectOnHistoryChange(previous, targetUrl)) {
@@ -285,10 +293,17 @@ class WebViewController(
         }
     }
 
-    fun load(sessionId: Long, source: StreamSource, enableStreamSniffing: Boolean = false, ignoredUrls: Set<String> = emptySet()) {
+    fun load(
+        sessionId: Long,
+        source: StreamSource,
+        enableStreamSniffing: Boolean = false,
+        ignoredUrls: Set<String> = emptySet(),
+        preferredUaMode: UserAgentMode? = null
+    ) {
         activeSessionId = sessionId
         val generation = loadGeneration.incrementAndGet()
         isBlankAndIdle = false
+        isEmbeddedHtmlMode = false
         loadStartTimeMs = System.currentTimeMillis()
         firstFrameNotifiedForSession = false
         awaitingPageStart = true
@@ -299,6 +314,9 @@ class WebViewController(
         reportedSniffUrls.clear()
         currentSource = source
         currentUrl = source.url
+        if (preferredUaMode != null) {
+            userAgentMode = preferredUaMode
+        }
         runOnMainImmediate {
             if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
             cancelPageTimeout()
@@ -315,9 +333,67 @@ class WebViewController(
             webView.settings.userAgentString = activeUserAgent
             callbacks.onLoadingStateChanged(sessionId, true)
             schedulePageTimeout(sessionId, generation)
-            if (source.referer.isNotBlank()) webView.loadUrl(source.url, mapOf("Referer" to source.referer))
-            else webView.loadUrl(source.url)
+            val isSameHostYoutube = source.referer.contains("youtube.com", true) &&
+                (source.url.contains("://www.youtube.com/", true) || source.url.contains("://m.youtube.com/", true))
+            if (source.referer.isNotBlank() && !isSameHostYoutube) {
+                webView.loadUrl(source.url, mapOf("Referer" to source.referer))
+            } else {
+                webView.loadUrl(source.url)
+            }
         }
+    }
+
+    /**
+     * Loads a self-contained HTML wrapper (e.g. youtube-nocookie.com iframe embed) using
+     * loadDataWithBaseURL so Chromium sends a valid Referer and never throws Error 153.
+     */
+    fun loadHtmlWithBaseUrl(
+        sessionId: Long,
+        baseUrl: String,
+        html: String,
+        source: StreamSource,
+        preferredUaMode: UserAgentMode = UserAgentMode.MOBILE
+    ) {
+        activeSessionId = sessionId
+        val generation = loadGeneration.incrementAndGet()
+        isBlankAndIdle = false
+        isEmbeddedHtmlMode = true
+        loadStartTimeMs = System.currentTimeMillis()
+        firstFrameNotifiedForSession = false
+        awaitingPageStart = false
+        retriedYoutubeVideosFallbackForSession = false
+        sniffingEnabled = false
+        sniffEmittedForSession.set(false)
+        reportedSniffUrls.clear()
+        currentSource = source
+        currentUrl = baseUrl
+        userAgentMode = preferredUaMode
+        runOnMainImmediate {
+            if (sessionId != activeSessionId || generation != loadGeneration.get()) return@runOnMainImmediate
+            cancelPageTimeout()
+            if (isWebEnginePaused) {
+                webView.onResume()
+                webView.resumeTimers()
+                isWebEnginePaused = false
+            }
+            webView.alpha = 1f
+            webView.visibility = View.VISIBLE
+            updateWebViewFocusability()
+            activeUserAgent = resolveUserAgent(source.userAgent)
+            webView.settings.userAgentString = activeUserAgent
+            callbacks.onLoadingStateChanged(sessionId, true)
+            schedulePageTimeout(sessionId, generation)
+            webView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
+        }
+    }
+
+    fun hasYouTubeLoginCookie(): Boolean = runCatching {
+        val cookie = CookieManager.getInstance().getCookie("https://www.youtube.com").orEmpty()
+        !YouTubeStreamResolver.extractSapisidFromCookie(cookie).isNullOrBlank()
+    }.getOrDefault(false)
+
+    fun flushCookies() {
+        runCatching { CookieManager.getInstance().flush() }
     }
 
     fun setSniffingEnabled(enabled: Boolean) {
@@ -497,6 +573,7 @@ class WebViewController(
         loadGeneration.incrementAndGet()
         firstFrameNotifiedForSession = false
         awaitingPageStart = false
+        isEmbeddedHtmlMode = false
         retriedYoutubeVideosFallbackForSession = false
         sniffEmittedForSession.set(false)
         reportedSniffUrls.clear()
@@ -581,8 +658,8 @@ class WebViewController(
 
     private fun resolveUserAgent(customUa: String): String = when {
         customUa.isNotBlank() -> customUa.trim()
-        userAgentMode == UserAgentMode.DESKTOP -> DESKTOP_CHROME_UA
-        else -> MOBILE_CHROME_UA
+        userAgentMode == UserAgentMode.DESKTOP -> alignDesktopUserAgent(systemDefaultUa)
+        else -> alignMobileUserAgent(systemDefaultUa)
     }
 
     private fun updateWebViewFocusability() {
@@ -689,6 +766,34 @@ class WebViewController(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        private val CHROME_VERSION_REGEX = Regex("""Chrome/(\d+(?:\.\d+){0,3})""")
+
+        /**
+         * Strips Android WebView markers ("; wv" and "Version/x.x ") from the real system UA
+         * so User-Agent matches Chromium's real Sec-CH-UA client hints on physical devices.
+         */
+        fun alignMobileUserAgent(systemUa: String): String {
+            val raw = systemUa.trim()
+            if (raw.isBlank() || !raw.contains("Chrome/", ignoreCase = true)) {
+                return MOBILE_CHROME_UA
+            }
+            return raw
+                .replace("; wv", "")
+                .replace(Regex("""\sVersion/\d+(?:\.\d+)*"""), "")
+                .replace(Regex("""\s{2,}"""), " ")
+                .trim()
+        }
+
+        /**
+         * Keeps the real device Chromium major version inside the desktop UA so YouTube's
+         * Sec-CH-UA / JS-engine checks don't flag a mismatched hardcoded browser version.
+         */
+        fun alignDesktopUserAgent(systemUa: String): String {
+            val version = CHROME_VERSION_REGEX.find(systemUa)?.groupValues?.getOrNull(1)
+            if (version.isNullOrBlank()) return DESKTOP_CHROME_UA
+            val major = version.substringBefore('.')
+            return "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
+        }
 
         private val STREAM_EXT_PATH_REGEX = Regex("""\.(m3u8|flv|mpd)$""", RegexOption.IGNORE_CASE)
         private val STREAM_EXT_QUERY_REGEX = Regex("""(?:^|&)(?:format|type|ext|output|stream_type)=(m3u8|flv|hls|mpd)(?:&|$)""", RegexOption.IGNORE_CASE)
