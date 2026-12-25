@@ -280,16 +280,19 @@ class YouTubeStreamResolver(
         val cookie = readYouTubeCookie()
         val sapisid = extractSapisidFromCookie(cookie)
         val hasAuth = !sapisid.isNullOrBlank()
+        // Never block playback with a synchronous 2MB HTML fetch just for visitorData; reuse cached value only.
         val visitorData = if (cachedVisitorData.isNotBlank() && now < visitorDataExpiresAtMs) {
             cachedVisitorData
         } else {
-            getActiveVisitorData(videoId)
+            ""
         }
 
         var loginRequiredHits = 0
         var triedCount = 0
+        val deadlineMs = now + INNERTUBE_TOTAL_BUDGET_MS
 
         for (client in INNERTUBE_CLIENTS) {
+            if (System.currentTimeMillis() >= deadlineMs) break
             if (!hasAuth) {
                 val until = clientCooldownUntilMs[client.clientName] ?: 0L
                 if (now < until) continue
@@ -448,8 +451,9 @@ class YouTubeStreamResolver(
         private const val MAX_HTML_BYTES = 2L * 1024L * 1024L
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
-        private const val CACHE_LOGIN_REQUIRED_TTL_MS = 60L * 1000L
-        private const val CLIENT_COOLDOWN_MS = 3L * 60L * 1000L
+        private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
+        private const val CLIENT_COOLDOWN_MS = 5L * 60L * 1000L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 4_200L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -505,6 +509,21 @@ class YouTubeStreamResolver(
         private val TRACKING_QUERY_KEYS = setOf("si", "feature", "pp", "fbclid", "utm_source", "utm_medium", "utm_campaign")
 
         private val INNERTUBE_CLIENTS = listOf(
+            // IOS first: returns clean HLS manifests with reliable H.264 variants for smooth ExoPlayer decoding
+            InnerTubeClientSpec(
+                clientName = "IOS",
+                clientId = "5",
+                clientVersion = "20.10.4",
+                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                isWebOrEmbedded = false,
+                sendCookies = true,
+                extraFields = mapOf(
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "osName" to "iPhone",
+                    "osVersion" to "18.3.2.22D82"
+                )
+            ),
             InnerTubeClientSpec(
                 clientName = "ANDROID_VR",
                 clientId = "28",
@@ -521,32 +540,16 @@ class YouTubeStreamResolver(
                 )
             ),
             InnerTubeClientSpec(
-                clientName = "IOS",
-                clientId = "5",
-                clientVersion = "20.10.4",
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                clientName = "ANDROID",
+                clientId = "3",
+                clientVersion = "20.10.38",
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
                 isWebOrEmbedded = false,
                 sendCookies = true,
                 extraFields = mapOf(
-                    "deviceMake" to "Apple",
-                    "deviceModel" to "iPhone16,2",
-                    "osName" to "iPhone",
-                    "osVersion" to "18.3.2.22D82"
-                )
-            ),
-            InnerTubeClientSpec(
-                clientName = "VISIONOS",
-                clientId = "101",
-                clientVersion = "1.0.0",
-                userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-                isWebOrEmbedded = false,
-                sendCookies = true,
-                extraFields = mapOf(
-                    "deviceMake" to "Apple",
-                    "deviceModel" to "RealityDevice14,1",
-                    "osName" to "visionOS",
-                    "osVersion" to "2.0",
-                    "clientScreen" to "WATCH"
+                    "androidSdkVersion" to 34,
+                    "osName" to "Android",
+                    "osVersion" to "14"
                 )
             ),
             InnerTubeClientSpec(
@@ -570,16 +573,18 @@ class YouTubeStreamResolver(
                 extraFields = mapOf("clientScreen" to "EMBED")
             ),
             InnerTubeClientSpec(
-                clientName = "ANDROID",
-                clientId = "3",
-                clientVersion = "20.10.38",
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                clientName = "VISIONOS",
+                clientId = "101",
+                clientVersion = "1.0.0",
+                userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                 isWebOrEmbedded = false,
                 sendCookies = true,
                 extraFields = mapOf(
-                    "androidSdkVersion" to 34,
-                    "osName" to "Android",
-                    "osVersion" to "14"
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "RealityDevice14,1",
+                    "osName" to "visionOS",
+                    "osVersion" to "2.0",
+                    "clientScreen" to "WATCH"
                 )
             )
         )
@@ -593,9 +598,9 @@ class YouTubeStreamResolver(
                 .dispatcher(dispatcher)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-                .connectTimeout(3500, TimeUnit.MILLISECONDS)
-                .readTimeout(4500, TimeUnit.MILLISECONDS)
-                .writeTimeout(3000, TimeUnit.MILLISECONDS)
+                .connectTimeout(1800, TimeUnit.MILLISECONDS)
+                .readTimeout(2600, TimeUnit.MILLISECONDS)
+                .writeTimeout(1800, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
@@ -857,8 +862,10 @@ class YouTubeStreamResolver(
             }
             if (preferLive) return@runCatching null
             val formats = streamingData.optJSONArray("formats") ?: return@runCatching null
-            var bestUrl: String? = null
-            var bestHeight = -1
+            var bestAvcUrl: String? = null
+            var bestAvcHeight = -1
+            var fallbackUrl: String? = null
+            var fallbackHeight = -1
             for (i in 0 until formats.length()) {
                 val item = formats.optJSONObject(i) ?: continue
                 val url = item.optString("url").trim()
@@ -866,14 +873,24 @@ class YouTubeStreamResolver(
                 val mime = item.optString("mimeType").lowercase(Locale.ROOT)
                 if (!mime.contains("video/mp4")) continue
                 val height = item.optInt("height", 0)
-                if (height in (bestHeight + 1)..1080) {
-                    bestHeight = height
-                    bestUrl = url
-                } else if (bestUrl == null) {
-                    bestUrl = url
+                val isAvc = mime.contains("avc1") || mime.contains("h264") || !mime.contains("codecs=")
+                if (isAvc) {
+                    if (height in (bestAvcHeight + 1)..1080) {
+                        bestAvcHeight = height
+                        bestAvcUrl = url
+                    } else if (bestAvcUrl == null) {
+                        bestAvcUrl = url
+                    }
+                } else {
+                    if (height in (fallbackHeight + 1)..1080) {
+                        fallbackHeight = height
+                        fallbackUrl = url
+                    } else if (fallbackUrl == null) {
+                        fallbackUrl = url
+                    }
                 }
             }
-            bestUrl
+            bestAvcUrl ?: fallbackUrl
         }.getOrNull()
 
         fun buildEmbedUrl(videoId: String): String {
@@ -950,7 +967,7 @@ class YouTubeStreamResolver(
                             f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1}), '*');
                             f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
                           } catch(e){}
-                          setTimeout(notify, 1800);
+                          setTimeout(notify, 6500);
                         });
                       }
                     })();

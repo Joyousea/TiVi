@@ -264,7 +264,15 @@ class ExoPlayerController(
             setParameters(
                 buildUponParameters()
                     .setMaxVideoSize(maxW, maxH)
-                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setMaxVideoFrameRate(if (isProbablyEmulator()) 30 else 60)
+                    // Prefer universally hardware-accelerated H.264 first to avoid OEM VP9/AV1 花屏 glitches
+                    .setPreferredVideoMimeTypes(
+                        MimeTypes.VIDEO_H264,
+                        MimeTypes.VIDEO_H265,
+                        MimeTypes.VIDEO_VP9
+                    )
+                    // Never dynamically swap video codec MIME types mid-stream (prevents green/corrupted frames)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(false)
                     .setAllowAudioMixedMimeTypeAdaptiveness(true)
                     .setAllowAudioMixedSampleRateAdaptiveness(true)
                     .setAllowMultipleAdaptiveSelections(true)
@@ -286,6 +294,7 @@ class ExoPlayerController(
             .setTrackSelector(trackSelector)
             .setBandwidthMeter(sharedBandwidthMeter)
             .setLoadControl(loadControl)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -446,8 +455,18 @@ class ExoPlayerController(
         if (!mimeType.isNullOrBlank()) {
             mediaItemBuilder.setMimeType(mimeType)
         }
+        val isGoogleVideo = resolvedUrl.contains("googlevideo.com", ignoreCase = true)
         if (mimeType == MimeTypes.APPLICATION_M3U8) {
-            mediaItemBuilder.setLiveConfiguration(
+            // YouTube HLS uses longer segments; keep playback speed steady (1.0x) and offset generous to prevent micro-stutter
+            val liveConfig = if (isGoogleVideo) {
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(YOUTUBE_LIVE_TARGET_OFFSET_MS)
+                    .setMinOffsetMs(YOUTUBE_LIVE_MIN_OFFSET_MS)
+                    .setMaxOffsetMs(YOUTUBE_LIVE_MAX_OFFSET_MS)
+                    .setMinPlaybackSpeed(1.0f)
+                    .setMaxPlaybackSpeed(1.0f)
+                    .build()
+            } else {
                 MediaItem.LiveConfiguration.Builder()
                     .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
                     .setMinOffsetMs(LIVE_MIN_OFFSET_MS)
@@ -455,7 +474,8 @@ class ExoPlayerController(
                     .setMinPlaybackSpeed(LIVE_MIN_SPEED)
                     .setMaxPlaybackSpeed(LIVE_MAX_SPEED)
                     .build()
-            )
+            }
+            mediaItemBuilder.setLiveConfiguration(liveConfig)
         }
 
         val mediaItem = mediaItemBuilder.build()
@@ -803,12 +823,15 @@ class ExoPlayerController(
         private const val REBUFFER_TIMEOUT_MS = 9_500L
         private const val LIVE_MIN_BUFFER_MS = 18_000
         private const val LIVE_MAX_BUFFER_MS = 50_000
-        private const val LIVE_PLAYBACK_BUFFER_MS = 900
-        private const val LIVE_REBUFFER_MS = 2_400
+        private const val LIVE_PLAYBACK_BUFFER_MS = 1_500
+        private const val LIVE_REBUFFER_MS = 3_000
         private const val LIVE_BACK_BUFFER_MS = 5_000
         private const val LIVE_TARGET_OFFSET_MS = 5_500L
         private const val LIVE_MIN_OFFSET_MS = 2_500L
         private const val LIVE_MAX_OFFSET_MS = 18_000L
+        private const val YOUTUBE_LIVE_TARGET_OFFSET_MS = 12_000L
+        private const val YOUTUBE_LIVE_MIN_OFFSET_MS = 6_000L
+        private const val YOUTUBE_LIVE_MAX_OFFSET_MS = 30_000L
         private const val LIVE_MIN_SPEED = 0.96f
         private const val LIVE_MAX_SPEED = 1.04f
         private const val INITIAL_BITRATE_ESTIMATE_BPS = 3_200_000L

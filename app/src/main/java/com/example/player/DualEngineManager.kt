@@ -548,22 +548,24 @@ class DualEngineManager(
         source: StreamSource,
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
-        // Prepare ordered anti-restriction fallback stages for this YouTube video:
-        // Embed (strict-origin, fixes Error 153) -> m.youtube.com (aligned mobile UA) -> www.youtube.com (desktop)
+        // Ordered for maximum smoothness & zero 花屏 on real Android devices:
+        // 1) First-party www.youtube.com/watch (full optimization script: chat removal, ad skip, quality cap, live-edge jump)
+        // 2) Mobile m.youtube.com/watch (aligned real Chromium mobile UA, '; wv' stripped)
+        // 3) youtube-nocookie.com/embed (last-resort bypass with strict-origin-when-cross-origin, avoids cross-origin iframe tearing when watch works)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
+        )
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
+        )
         val embedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId)
         if (embedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
                 YouTubeFallbackStage.EmbedHtml(resolved.videoId, embedHtml, source)
             )
         }
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
-        )
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
-        )
 
         if (!resolved.hlsManifestUrl.isNullOrBlank()) {
             val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }

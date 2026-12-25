@@ -56,14 +56,14 @@ class WebViewController(
 
     enum class UserAgentMode { DESKTOP, MOBILE }
     enum class WebRenderMode(val label: String, val shortLabel: String, val layerType: Int) {
-        HARDWARE("网页渲染：硬件层", "网页：硬件层", View.LAYER_TYPE_HARDWARE),
         NONE("网页渲染：直连无层", "网页：直连无层", View.LAYER_TYPE_NONE),
+        HARDWARE("网页渲染：硬件层", "网页：硬件层", View.LAYER_TYPE_HARDWARE),
         SOFTWARE("网页渲染：软渲染", "网页：软渲染", View.LAYER_TYPE_SOFTWARE);
 
         fun next(): WebRenderMode = when (this) {
-            HARDWARE -> NONE
-            NONE -> SOFTWARE
-            SOFTWARE -> HARDWARE
+            NONE -> HARDWARE
+            HARDWARE -> SOFTWARE
+            SOFTWARE -> NONE
         }
     }
 
@@ -469,7 +469,7 @@ class WebViewController(
         }
     }
 
-    fun isWebRenderCompatEnabled(): Boolean = webRenderMode != WebRenderMode.HARDWARE
+    fun isWebRenderCompatEnabled(): Boolean = webRenderMode == WebRenderMode.SOFTWARE
 
     fun getWebRenderModeLabel(): String = webRenderMode.label
 
@@ -751,13 +751,14 @@ class WebViewController(
 
     companion object {
         private const val PREFS_NAME = "tiviauto_player_prefs"
-        private const val KEY_WEB_RENDER_MODE = "web_render_layer_mode"
+        private const val KEY_WEB_RENDER_MODE = "web_render_layer_mode_v2"
         private const val VISUAL_STATE_FALLBACK_MS = 150L
         private const val ABOUT_BLANK = "about:blank"
 
         private fun loadInitialWebRenderMode(prefs: android.content.SharedPreferences): WebRenderMode {
             val saved = prefs.getString(KEY_WEB_RENDER_MODE, null)
-            return WebRenderMode.values().firstOrNull { it.name == saved } ?: WebRenderMode.HARDWARE
+            // Default to LAYER_TYPE_NONE so Chromium composites video directly with zero extra HWUI FBO copy (eliminates stutter & 花屏)
+            return WebRenderMode.values().firstOrNull { it.name == saved } ?: WebRenderMode.NONE
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 10_500L

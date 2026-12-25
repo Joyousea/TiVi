@@ -639,6 +639,23 @@ class DualEngineAndMacroTest {
         val desktopAligned = WebViewController.alignDesktopUserAgent(rawWvUa)
         assertTrue(desktopAligned.contains("Windows NT 10.0"))
         assertTrue(desktopAligned.contains("Chrome/134.0.0.0"))
+
+        val codecChoiceJson = """
+            {"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[
+              {"mimeType":"video/webm; codecs=\"vp09.00.31.08\"","height":720,"url":"https://rr1.googlevideo.com/720_vp9.webm"},
+              {"mimeType":"video/mp4; codecs=\"av01.0.05M.08\"","height":720,"url":"https://rr1.googlevideo.com/720_av1.mp4"},
+              {"mimeType":"video/mp4; codecs=\"avc1.64001f\"","height":720,"url":"https://rr1.googlevideo.com/720_h264.mp4"}
+            ]}}
+        """.trimIndent()
+        assertEquals(
+            "https://rr1.googlevideo.com/720_h264.mp4",
+            yt.extractBestStreamUrlFromInnerTubeJson(codecChoiceJson, preferLive = false)
+        )
+
+        assertEquals(WebViewController.WebRenderMode.NONE, WebViewController.WebRenderMode.values().first())
+        assertEquals(WebViewController.WebRenderMode.HARDWARE, WebViewController.WebRenderMode.NONE.next())
+        assertEquals(WebViewController.WebRenderMode.SOFTWARE, WebViewController.WebRenderMode.HARDWARE.next())
+        assertEquals(WebViewController.WebRenderMode.NONE, WebViewController.WebRenderMode.SOFTWARE.next())
     }
 
     @Test
