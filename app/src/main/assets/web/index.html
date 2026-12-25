@@ -233,6 +233,123 @@
       .quick-grid { grid-template-columns: repeat(2, 1fr); }
     }
 
+    /* Enhanced Remote Smart Bar, Circular D-Pad & Numpad */
+    .remote-smart-row {
+      display: flex; flex-wrap: wrap; gap: 7px; margin-bottom: 12px;
+    }
+    .remote-smart-row .btn {
+      flex: 1 1 auto; min-width: 82px; min-height: 40px; padding: 7px 10px; font-size: 12.5px;
+    }
+    .remote-smart-row .btn.fav-on {
+      background: var(--warn-soft); border-color: rgba(251, 191, 36, 0.5); color: var(--warn);
+    }
+    .dpad-layout {
+      display: grid;
+      grid-template-columns: minmax(170px, 210px) 1fr;
+      gap: 14px;
+      align-items: center;
+      background: rgba(7, 11, 19, 0.58);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 16px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 480px) {
+      .dpad-layout { grid-template-columns: 1fr; justify-items: center; }
+      .dpad-side-grid { width: 100%; }
+    }
+    .dpad-ring {
+      position: relative;
+      width: 176px; height: 176px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 42%, rgba(255,255,255,0.10), rgba(16, 24, 38, 0.92) 72%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 8px 24px rgba(0,0,0,0.34);
+      display: grid;
+      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-rows: 1fr 1fr 1fr;
+      padding: 8px;
+      gap: 4px;
+      user-select: none;
+    }
+    .dpad-btn {
+      border: none;
+      background: transparent;
+      color: rgba(242, 246, 255, 0.88);
+      font-size: 17px; font-weight: 700;
+      border-radius: 14px;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      min-height: 44px;
+      transition: background 0.1s ease, transform 0.08s ease;
+    }
+    .dpad-btn:active { background: rgba(59, 142, 255, 0.28); transform: scale(0.92); color: #fff; }
+    .dpad-ok {
+      border-radius: 50%;
+      background: linear-gradient(145deg, rgba(59, 142, 255, 0.92), rgba(24, 82, 192, 0.94));
+      border: 1px solid rgba(255, 255, 255, 0.26);
+      box-shadow: 0 4px 14px rgba(38, 118, 245, 0.42);
+      color: #fff;
+      font-size: 13.5px; font-weight: 800; letter-spacing: 0.5px;
+    }
+    .dpad-ok:active { transform: scale(0.91); }
+    .dpad-side-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .dpad-side-btn {
+      min-height: 52px;
+      font-size: 13px; font-weight: 600;
+      border-radius: 12px;
+      flex-direction: column; gap: 2px;
+    }
+    .dpad-side-btn small { font-size: 10.5px; color: var(--muted); font-weight: 500; }
+    details.remote-numpad {
+      margin-top: 12px;
+      background: rgba(8, 12, 20, 0.56);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      border-radius: 13px;
+      padding: 10px 12px;
+    }
+    details.remote-numpad summary {
+      cursor: pointer; font-size: 13px; font-weight: 600;
+      color: var(--text); list-style: none; display: flex;
+      align-items: center; justify-content: space-between; min-height: 28px;
+    }
+    details.remote-numpad summary::-webkit-details-marker { display: none; }
+    details.remote-numpad summary::after { content: "展开 ▾"; font-size: 11.5px; color: var(--accent-text); }
+    details.remote-numpad[open] summary::after { content: "收起 ▴"; }
+    .numpad-screen {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin: 10px 0 9px; padding: 9px 12px;
+      border-radius: 11px;
+      background: rgba(5, 8, 14, 0.85);
+      border: 1px solid rgba(92, 162, 255, 0.25);
+    }
+    .numpad-digits {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 20px; font-weight: 800; letter-spacing: 2px; color: var(--accent-text);
+      min-width: 64px;
+    }
+    .numpad-preview { font-size: 12.5px; color: var(--muted); text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .numpad-grid {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+    }
+    .numpad-key {
+      min-height: 48px; border-radius: 11px; font-size: 16px; font-weight: 700;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--text); cursor: pointer;
+    }
+    .numpad-key:active { background: var(--accent-soft); border-color: var(--accent); transform: scale(0.95); }
+    .numpad-key.go {
+      background: linear-gradient(135deg, #3b8eff, #1e62d0); border-color: transparent; color: #fff; font-size: 14px;
+    }
+    .remote-kbd-hint {
+      margin-top: 8px; font-size: 11.5px; color: var(--muted); line-height: 1.5;
+    }
+
     /* Sliders */
     .slider-row {
       display: grid; grid-template-columns: 52px 1fr 44px; gap: 10px;
@@ -502,6 +619,32 @@
           <button class="remote-tile primary" type="button" data-remote="PLAY_PAUSE" id="btnRemotePlayPause">⏯ 暂停 / 播放<small>双引擎同步</small></button>
           <button class="remote-tile" type="button" data-remote="DOWN">▼ 下一台<small>CH-</small></button>
         </div>
+        <div class="remote-smart-row">
+          <button class="btn" type="button" data-remote="LAST_CHANNEL" id="btnRemoteRecall">↩ 回看上次</button>
+          <button class="btn" type="button" data-remote="FAV_CURRENT" id="btnRemoteFavCurrent">☆ 收藏当前</button>
+          <button class="btn" type="button" data-remote="TOGGLE_DRAWER">☰ 频道列表</button>
+          <button class="btn" type="button" data-remote="OPEN_SOURCES">⇄ 线路弹窗</button>
+          <button class="btn" type="button" data-remote="TOGGLE_MANAGE">⚙ 控制中心</button>
+        </div>
+        <div class="dpad-layout">
+          <div class="dpad-ring" role="group" aria-label="电视方向键">
+            <span></span>
+            <button class="dpad-btn" type="button" data-remote="DPAD_UP" aria-label="向上">▲</button>
+            <span></span>
+            <button class="dpad-btn" type="button" data-remote="DPAD_LEFT" aria-label="向左">◄</button>
+            <button class="dpad-btn dpad-ok" type="button" data-remote="OK" aria-label="确认">OK</button>
+            <button class="dpad-btn" type="button" data-remote="DPAD_RIGHT" aria-label="向右">►</button>
+            <span></span>
+            <button class="dpad-btn" type="button" data-remote="DPAD_DOWN" aria-label="向下">▼</button>
+            <span></span>
+          </div>
+          <div class="dpad-side-grid">
+            <button class="btn dpad-side-btn" type="button" data-remote="BACK">↩ 返回<small>关闭弹窗</small></button>
+            <button class="btn dpad-side-btn" type="button" data-remote="MENU">☰ 菜单<small>设置 / 管理</small></button>
+            <button class="btn dpad-side-btn" type="button" data-remote="VOL_UP">🔊 音量 +<small>微调加声</small></button>
+            <button class="btn dpad-side-btn" type="button" data-remote="VOL_DOWN">🔉 音量 −<small>微调减声</small></button>
+          </div>
+        </div>
         <div class="quick-grid">
           <button class="btn" type="button" data-remote="NEXT_SOURCE">⇄ 切换线路</button>
           <button class="btn" type="button" data-remote="RELOAD">↻ 重载画面</button>
@@ -511,7 +654,30 @@
           <button class="btn" type="button" data-remote="RAW_MODE" id="btnRemoteRaw">原始网页</button>
           <button class="btn" type="button" data-remote="RESET_HEALTH">重置测速</button>
           <button class="btn" type="button" data-remote="PIP">画中画</button>
+          <button class="btn" type="button" data-remote="RECORD_TOGGLE" id="btnRemoteRecord">● 即时录制</button>
         </div>
+        <details class="remote-numpad" id="remoteNumpadPanel">
+          <summary>🔢 数字台号直跳键盘 (0–9)</summary>
+          <div class="numpad-screen">
+            <span class="numpad-digits" id="numpadDisplay">---</span>
+            <span class="numpad-preview" id="numpadPreview">输入台号快速换台</span>
+          </div>
+          <div class="numpad-grid">
+            <button class="numpad-key" type="button" data-numpad="1">1</button>
+            <button class="numpad-key" type="button" data-numpad="2">2</button>
+            <button class="numpad-key" type="button" data-numpad="3">3</button>
+            <button class="numpad-key" type="button" data-numpad="4">4</button>
+            <button class="numpad-key" type="button" data-numpad="5">5</button>
+            <button class="numpad-key" type="button" data-numpad="6">6</button>
+            <button class="numpad-key" type="button" data-numpad="7">7</button>
+            <button class="numpad-key" type="button" data-numpad="8">8</button>
+            <button class="numpad-key" type="button" data-numpad="9">9</button>
+            <button class="numpad-key" type="button" data-numpad="DEL">退格</button>
+            <button class="numpad-key" type="button" data-numpad="0">0</button>
+            <button class="numpad-key go" type="button" data-numpad="GO">跳转</button>
+          </div>
+          <div class="remote-kbd-hint">提示：电脑浏览器遥控时支持键盘方向键 / Enter / Esc / M(静音) / L(回看) / F(收藏)。</div>
+        </details>
       </div>
 
       <div class="card">
@@ -606,6 +772,7 @@
               <option value="">全部分组</option>
             </select>
             <label class="chk-wrap"><input type="checkbox" id="favOnlyFilter" />仅收藏</label>
+            <button class="btn btn-sm btn-accent" type="button" id="btnRestoreBuiltinTop">恢复同步内置源</button>
             <button class="btn btn-sm" type="button" id="btnToggleBatch">批量管理</button>
           </div>
         </div>
@@ -674,7 +841,10 @@
           </div>
           <div class="row" style="justify-content: space-between;">
             <span class="dim" id="restoreStatusText">请选择之前导出的 tiviauto_backup_*.json 文件</span>
-            <button class="btn btn-danger" type="button" id="btnSystemReset">恢复默认内置源</button>
+            <div class="row">
+              <button class="btn btn-accent" type="button" id="btnRestoreBuiltinBackup">恢复同步内置源</button>
+              <button class="btn btn-danger" type="button" id="btnSystemReset">重置全部默认</button>
+            </div>
           </div>
         </div>
       </div>
@@ -806,14 +976,66 @@
     });
 
     // Delegated remote buttons
+    function triggerHaptic(ms = 14) {
+      try { if (navigator.vibrate) navigator.vibrate(ms); } catch (_) {}
+    }
+
+    let numpadBuffer = '';
+    function updateNumpadUi() {
+      const display = document.getElementById('numpadDisplay');
+      const preview = document.getElementById('numpadPreview');
+      if (!display || !preview) return;
+      if (!numpadBuffer) {
+        display.textContent = '---';
+        preview.textContent = '输入台号快速换台';
+        return;
+      }
+      display.textContent = numpadBuffer;
+      const num = parseInt(numpadBuffer, 10);
+      const match = (channelsData || []).find(ch => ch.number === num);
+      preview.textContent = match ? ('#' + String(match.number).padStart(3, '0') + ' ' + match.name) : '未找到该台号';
+    }
+
+    function handleNumpadInput(key) {
+      triggerHaptic(12);
+      if (key === 'DEL') {
+        numpadBuffer = numpadBuffer.slice(0, -1);
+        updateNumpadUi();
+        return;
+      }
+      if (key === 'GO') {
+        const num = parseInt(numpadBuffer, 10);
+        if (!num || num < 1) {
+          showToast('请先输入台号数字');
+          return;
+        }
+        sendRemote('JUMP_NUMBER', '', num);
+        numpadBuffer = '';
+        updateNumpadUi();
+        return;
+      }
+      if (/^[0-9]$/.test(key)) {
+        if (numpadBuffer.length >= 4) numpadBuffer = '';
+        numpadBuffer += key;
+        updateNumpadUi();
+      }
+    }
+
     document.addEventListener('click', (ev) => {
       const remoteBtn = ev.target.closest('[data-remote]');
       if (remoteBtn) {
+        triggerHaptic(14);
         sendRemote(remoteBtn.dataset.remote);
+        return;
+      }
+      const numKey = ev.target.closest('[data-numpad]');
+      if (numKey) {
+        handleNumpadInput(numKey.dataset.numpad);
         return;
       }
       const sleepBtn = ev.target.closest('[data-sleep]');
       if (sleepBtn) {
+        triggerHaptic(10);
         const mins = parseInt(sleepBtn.dataset.sleep, 10) || 0;
         sendRemote('SET_SLEEP', '', mins);
         return;
@@ -840,6 +1062,7 @@
         else if (act === 'edit-sc') editScript(id);
         else if (act === 'del-sc') deleteScript(id);
         else if (act === 'toggle-sc') toggleScript(id, actionBtn.dataset.next === '1');
+        else if (act === 'del-src-live') deleteChannelSourceLive(id, parseInt(actionBtn.dataset.index || '-1', 10));
         else if (act === 'rm-src') {
           const box = actionBtn.closest('.source-box');
           if (box) box.remove();
@@ -926,11 +1149,13 @@
     document.getElementById('btnImportText').addEventListener('click', importChannelsText);
     document.getElementById('btnImportUrl').addEventListener('click', importChannelsByUrl);
     document.getElementById('importText').addEventListener('input', updateImportPreview);
+    document.getElementById('btnRestoreBuiltinTop').addEventListener('click', restoreBuiltinSources);
+    document.getElementById('btnRestoreBuiltinBackup').addEventListener('click', restoreBuiltinSources);
     document.getElementById('btnSystemReset').addEventListener('click', async () => {
-      if (!confirm('确定恢复默认内置频道源吗？自定义源将被重置。')) return;
+      if (!confirm('确定重置全部默认源吗？这将清空自定义频道、脚本和收藏。若仅想恢复被删除的内置源，请点击“恢复同步内置源”。')) return;
       const res = await apiJson('/api/system/reset', { method: 'POST', body: '{}' });
       if (res.ok) {
-        showToast('已恢复默认内置源');
+        showToast('已重置全部默认源');
         await Promise.all([loadChannels(), loadStatus()]);
       }
     });
@@ -981,8 +1206,42 @@
       if (s.decoderLabel) document.getElementById('btnRemoteDecoder').textContent = '解码：' + s.decoderLabel;
       document.getElementById('btnRemoteRaw').classList.toggle('btn-active', !!s.isRawMode);
 
+      const recallBtn = document.getElementById('btnRemoteRecall');
+      if (recallBtn) {
+        if (s.previousChannelName) {
+          const shortName = s.previousChannelName.length > 6
+            ? s.previousChannelName.slice(0, 6) + '…'
+            : s.previousChannelName;
+          recallBtn.textContent = '↩ 回看 ' + shortName;
+          recallBtn.title = '回到 #' + (s.previousChannelNumber || '') + ' ' + s.previousChannelName;
+        } else {
+          recallBtn.textContent = '↩ 回看上次';
+          recallBtn.title = '切换回上一个观看的频道';
+        }
+      }
+      const favBtn = document.getElementById('btnRemoteFavCurrent');
+      if (favBtn) {
+        favBtn.textContent = s.isFavorite ? '★ 已收藏' : '☆ 收藏当前';
+        favBtn.classList.toggle('fav-on', !!s.isFavorite);
+      }
+      const recBtn = document.getElementById('btnRemoteRecord');
+      if (recBtn) {
+        if (s.isRecording) {
+          const sec = Math.max(0, Math.floor(s.recordingDurationSec || 0));
+          const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+          const ss = String(sec % 60).padStart(2, '0');
+          recBtn.textContent = '■ 停录 ' + mm + ':' + ss;
+          recBtn.classList.add('btn-active');
+        } else {
+          const fmt = s.recordingFormat ? ' (' + s.recordingFormat + ')' : '';
+          recBtn.textContent = '● 录制' + fmt;
+          recBtn.classList.remove('btn-active');
+        }
+      }
+
       document.getElementById('remoteMetaText').textContent =
         '在线 ' + (data.activeClients || 1) + ' 台设备 · 运行 ' + formatUptime(data.uptimeSec || 0);
+      updateRestoreButtons(data);
 
       if (!sliderDragging.vol && typeof s.volumePercent === 'number') {
         volSlider.value = s.volumePercent;
@@ -1044,13 +1303,29 @@
       else { loadStatus(); startPolling(); }
     });
 
+    const REMOTE_LABELS = {
+      UP: '上一台', DOWN: '下一台', PLAY_PAUSE: '暂停 / 播放',
+      NEXT_SOURCE: '切换线路', RELOAD: '重载画面', MUTE: '静音切换',
+      CYCLE_RATIO: '画面比例', TOGGLE_DECODER: '解码切换', RAW_MODE: '原始网页',
+      RESET_HEALTH: '重置测速', PIP: '画中画', LAST_CHANNEL: '回看上次',
+      FAV_CURRENT: '收藏当前', TOGGLE_DRAWER: '频道列表', OPEN_SOURCES: '线路弹窗',
+      TOGGLE_MANAGE: '控制中心', VOL_UP: '音量 +', VOL_DOWN: '音量 −',
+      DPAD_UP: '向上', DPAD_DOWN: '向下', DPAD_LEFT: '向左', DPAD_RIGHT: '向右',
+      OK: '确认', BACK: '返回', MENU: '菜单', JUMP_NUMBER: '数字跳台',
+      SELECT_SOURCE: '切换线路', SET_SLEEP: '睡眠定时', RECORD_TOGGLE: '录制 / 停录'
+    };
+
     async function sendRemote(command, channelId = '', value = undefined, silent = false) {
       try {
         const body = { command, channelId };
         if (typeof value === 'number') body.value = value;
         const res = await apiJson('/api/remote', { method: 'POST', body: JSON.stringify(body) });
         if (res.ok) {
-          if (!silent) showToast('已发送：' + command);
+          if (!silent) {
+            const label = REMOTE_LABELS[command] || command;
+            const suffix = (command === 'JUMP_NUMBER' && typeof value === 'number') ? (' #' + value) : '';
+            showToast('已发送：' + label + suffix);
+          }
           setTimeout(loadStatus, 180);
         } else if (!silent) {
           showToast(res.error || '指令发送失败');
@@ -1059,6 +1334,36 @@
         if (!silent) showToast('连接已断开');
       }
     }
+
+    document.addEventListener('keydown', (ev) => {
+      const tag = (ev.target && ev.target.tagName || '').toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (ev.target && ev.target.isContentEditable)) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const remotePanel = document.getElementById('tab-remote');
+      if (!remotePanel || !remotePanel.classList.contains('active')) return;
+      if (ev.key === 'ArrowUp') { ev.preventDefault(); sendRemote('DPAD_UP'); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); sendRemote('DPAD_DOWN'); }
+      else if (ev.key === 'ArrowLeft') { ev.preventDefault(); sendRemote('DPAD_LEFT'); }
+      else if (ev.key === 'ArrowRight') { ev.preventDefault(); sendRemote('DPAD_RIGHT'); }
+      else if (ev.key === 'Enter') {
+        if (numpadBuffer) { ev.preventDefault(); handleNumpadInput('GO'); }
+        else { ev.preventDefault(); sendRemote('OK'); }
+      }
+      else if (ev.key === 'Escape' || ev.key === 'Backspace') {
+        if (numpadBuffer && ev.key === 'Backspace') { ev.preventDefault(); handleNumpadInput('DEL'); }
+        else { ev.preventDefault(); sendRemote('BACK'); }
+      }
+      else if (ev.key === 'm' || ev.key === 'M') { sendRemote('MUTE'); }
+      else if (ev.key === 'l' || ev.key === 'L') { sendRemote('LAST_CHANNEL'); }
+      else if (ev.key === 'f' || ev.key === 'F') { sendRemote('FAV_CURRENT'); }
+      else if (ev.key === 'r' || ev.key === 'R') { sendRemote('RELOAD'); }
+      else if (ev.key === ' ') { ev.preventDefault(); sendRemote('PLAY_PAUSE'); }
+      else if (/^[0-9]$/.test(ev.key)) {
+        const panel = document.getElementById('remoteNumpadPanel');
+        if (panel && !panel.open) panel.open = true;
+        handleNumpadInput(ev.key);
+      }
+    });
 
     async function toggleFavorite(channelId) {
       const res = await apiJson('/api/favorites', { method: 'POST', body: JSON.stringify({ channelId }) });
@@ -1069,15 +1374,18 @@
     }
 
     // Channel form
-    function addSourceRow(src = {}) {
+    function addSourceRow(src = {}, existingChannelId = '', sourceIndex = -1) {
       const container = document.getElementById('sourcesContainer');
       const idx = container.children.length + 1;
       const box = document.createElement('div');
       box.className = 'source-box';
+      const actionBtn = (existingChannelId && sourceIndex >= 0)
+        ? '<button type="button" class="btn btn-sm btn-danger" data-action="del-src-live" data-id="' + escapeHtml(existingChannelId) + '" data-index="' + sourceIndex + '">删除此线路</button>'
+        : '<button type="button" class="btn btn-sm btn-danger" data-action="rm-src">移除</button>';
       box.innerHTML =
         '<div class="row" style="justify-content:space-between;margin-bottom:8px;">' +
         '<strong style="font-size:12.5px;color:var(--accent-text);">线路 #' + idx + '</strong>' +
-        '<button type="button" class="btn btn-sm btn-danger" data-action="rm-src">移除</button>' +
+        actionBtn +
         '</div>' +
         '<div class="row">' +
         '<div class="field" style="flex:2;min-width:200px;"><label>播放地址 URL</label>' +
@@ -1122,7 +1430,7 @@
       document.getElementById('chLogo').value = ch.logo || '';
       const container = document.getElementById('sourcesContainer');
       container.innerHTML = '';
-      (ch.sources || []).forEach(s => addSourceRow(s));
+      (ch.sources || []).forEach((s, i) => addSourceRow(s, ch.id, i));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
@@ -1155,24 +1463,65 @@
 
     async function deleteChannel(id) {
       const ch = allChannels.find(c => c.id === id);
-      if (!ch || !confirm('确定删除频道「' + ch.name + '」吗？')) return;
+      if (!ch || !confirm('确定删除频道「' + ch.name + '」吗？（删除后重启/同步不会再出现，可随时一键恢复同步内置源）')) return;
       const res = await apiJson('/api/channels', { method: 'POST', body: JSON.stringify({ action: 'delete', id }) });
       if (res.ok) {
         selectedIds.delete(id);
-        showToast('已删除频道');
+        showToast('已删除频道，可随时一键恢复同步');
         await Promise.all([loadChannels(), loadStatus()]);
       } else showToast(res.error || '删除失败');
+    }
+
+    async function deleteChannelSourceLive(id, sourceIndex) {
+      const ch = allChannels.find(c => c.id === id);
+      if (!ch || sourceIndex < 0) return;
+      const src = (ch.sources || [])[sourceIndex];
+      const isLast = (ch.sources || []).length <= 1;
+      const msg = isLast
+        ? '这是「' + ch.name + '」的最后一条线路，删除后该频道也会被移除。可随时一键恢复同步内置源，确定删除吗？'
+        : '确定删除「' + ch.name + '」的线路「' + ((src && src.label) || ('线路' + (sourceIndex + 1))) + '」吗？（可随时一键恢复同步）';
+      if (!confirm(msg)) return;
+      const res = await apiJson('/api/channels', { method: 'POST', body: JSON.stringify({ action: 'delete_source', id, sourceIndex }) });
+      if (res.ok) {
+        showToast(res.channelRemoved ? '已删除该频道，可随时恢复' : '已删除该线路，可随时恢复');
+        await Promise.all([loadChannels(), loadStatus()]);
+        if (res.channelRemoved) resetChannelForm();
+        else editChannel(id);
+      } else showToast(res.error || '删除线路失败');
+    }
+
+    async function restoreBuiltinSources() {
+      if (!confirm('将恢复并同步所有已删除的内置频道和线路，不会影响你导入的自定义频道、脚本和收藏。是否继续？')) return;
+      showToast('正在恢复并同步内置源...');
+      const res = await apiJson('/api/system/restore-builtin', { method: 'POST', body: JSON.stringify({ syncRemote: true }) });
+      if (res.ok) {
+        const added = (res.restoredChannels || 0) > 0 || (res.restoredSources || 0) > 0;
+        const msg = added
+          ? ('已恢复 ' + (res.restoredChannels || 0) + ' 个频道 / ' + (res.restoredSources || 0) + ' 条线路')
+          : '内置源已完整最新（共 ' + (res.totalChannelCount || 0) + ' 频道）';
+        showToast(msg + (res.remoteSynced ? '（已同步最新）' : ''));
+        await Promise.all([loadChannels(), loadStatus()]);
+      } else showToast(res.error || '恢复内置源失败');
+    }
+
+    function updateRestoreButtons(data) {
+      const count = ((data && data.dismissedBuiltinChannels) || 0) + ((data && data.dismissedBuiltinSources) || 0);
+      const label = count > 0 ? ('恢复同步内置源 (' + count + ')') : '恢复同步内置源';
+      const b1 = document.getElementById('btnRestoreBuiltinTop');
+      const b2 = document.getElementById('btnRestoreBuiltinBackup');
+      if (b1) b1.textContent = label;
+      if (b2) b2.textContent = label;
     }
 
     async function batchDeleteSelected() {
       const ids = Array.from(selectedIds);
       if (!ids.length) return showToast('请先勾选频道');
-      if (!confirm('确定批量删除已选的 ' + ids.length + ' 个频道吗？')) return;
+      if (!confirm('确定批量删除已选的 ' + ids.length + ' 个频道吗？（内置源可随时一键恢复同步）')) return;
       const res = await apiJson('/api/channels', { method: 'POST', body: JSON.stringify({ action: 'batch_delete', ids }) });
       if (res.ok) {
         selectedIds.clear();
         updateBatchLabel();
-        showToast('已删除 ' + (res.deletedCount || ids.length) + ' 个频道');
+        showToast('已删除 ' + (res.deletedCount || ids.length) + ' 个频道，可随时恢复');
         await Promise.all([loadChannels(), loadStatus()]);
       } else showToast(res.error || '批量删除失败');
     }
@@ -1273,6 +1622,7 @@
       select.innerHTML = '<option value="">全部分组</option>' +
         allGroups.map(g => '<option value="' + escapeHtml(g) + '">' + escapeHtml(g) + '</option>').join('');
       select.value = cur;
+      updateRestoreButtons(data);
       renderChannelList();
       renderRemoteQuickList();
     }

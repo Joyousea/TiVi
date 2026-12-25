@@ -54,7 +54,9 @@ data class AppConfig(
     val lastChannelId: String = "",
     val favoriteChannelIds: List<String> = emptyList(),
     val lastSyncTimestampMs: Long = 0L,
-    val epgUrls: List<String> = DEFAULT_EPG_URLS
+    val epgUrls: List<String> = DEFAULT_EPG_URLS,
+    val dismissedChannelKeys: List<String> = emptyList(),
+    val dismissedSourceUrls: List<String> = emptyList()
 ) {
     companion object {
         const val DEFAULT_EPG_URL = "http://epg.51zmt.top:8000/e.xml.gz"
@@ -68,4 +70,10 @@ data class SyncResult(
     val subscriptionChannelCount: Int,
     val totalChannelCount: Int,
     val errorMessage: String? = null
+)
+
+data class RestoreBuiltinResult(
+    val restoredChannels: Int,
+    val restoredSources: Int,
+    val totalChannelCount: Int
 )

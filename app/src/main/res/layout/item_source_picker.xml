@@ -79,9 +79,21 @@
         android:id="@+id/ivSourceActiveCheck"
         android:layout_width="20dp"
         android:layout_height="20dp"
-        android:layout_marginStart="10dp"
+        android:layout_marginStart="8dp"
         android:contentDescription="当前使用线路"
         android:src="@drawable/ic_apple_check"
         android:visibility="invisible" />
+
+    <ImageButton
+        android:id="@+id/btnDeleteSource"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="2dp"
+        android:background="@drawable/bg_hud_circle_btn"
+        android:contentDescription="删除此线路"
+        android:focusable="true"
+        android:padding="14dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_apple_trash" />
 
 </LinearLayout>

@@ -153,6 +153,38 @@
                 android:textStyle="bold"
                 android:visibility="gone"
                 app:drawableStartCompat="@drawable/bg_live_red_dot" />
+
+            <!-- Sparkle-style Active Recording / Playback Return Glass Pill (48dp touch target) -->
+            <FrameLayout
+                android:id="@+id/recStatusBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:clickable="true"
+                android:focusable="false"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvRecStatusBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center_vertical"
+                    android:background="@drawable/bg_rec_pill"
+                    android:drawablePadding="7dp"
+                    android:elevation="8dp"
+                    android:fontFamily="@font/inter"
+                    android:fontFeatureSettings="tnum"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:paddingVertical="8dp"
+                    android:text="REC 00:00"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold"
+                    app:drawableStartCompat="@drawable/bg_live_red_dot" />
+            </FrameLayout>
         </LinearLayout>
 
         <!-- Top-Right Apple Liquid Glass Control Capsule (Synced with OSD; never steals D-pad focus) -->
@@ -440,6 +472,22 @@
                 android:padding="14dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_mobile_lock" />
+
+            <View
+                android:layout_width="18dp"
+                android:layout_height="0.75dp"
+                android:background="@color/tivi_divider" />
+
+            <ImageButton
+                android:id="@+id/btnMobileRecord"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="即时录制当前频道"
+                android:focusable="false"
+                android:padding="13dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_dvr_record" />
         </LinearLayout>
 
         <!-- Standalone Unlock Button Shown Briefly When Screen Touch Is Locked -->
@@ -858,6 +906,18 @@
                     android:padding="14dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_apple_star_outline" />
+
+                <ImageButton
+                    android:id="@+id/btnOsdRecord"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="即时录制当前频道（长按可选定时录制）"
+                    android:focusable="false"
+                    android:focusableInTouchMode="false"
+                    android:padding="13dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_dvr_record" />
             </LinearLayout>
 
             <ProgressBar
@@ -1106,7 +1166,7 @@
                             android:focusableInTouchMode="true"
                             android:fontFamily="@font/inter"
                             android:gravity="top|start"
-                            android:hint="粘贴单条或多条 http(s):// 订阅链接（每行一条，支持 GitHub 自动转换），或粘贴 M3U / TXT / JSON 文本"
+                            android:hint="粘贴订阅链接（每行一条，支持 GitHub 自动转换）、YouTube 直播/视频网页链接或分享文案，或粘贴 M3U / TXT / JSON 文本"
                             android:importantForAutofill="no"
                             android:inputType="textMultiLine|textNoSuggestions"
                             android:maxLength="150000"
@@ -1129,7 +1189,7 @@
                             android:ellipsize="end"
                             android:fontFamily="@font/inter"
                             android:maxLines="2"
-                            android:text="支持：M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入（自动 UTF-8 / GB18030 解码）"
+                            android:text="支持：YouTube 直播/视频网页链接与分享文案、M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入"
                             android:textColor="@color/tivi_text_secondary"
                             android:textSize="12sp" />
 
@@ -1638,7 +1698,7 @@
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnSleepOff"
+                                    android:nextFocusDown="@id/btnManageRecord"
                                     android:nextFocusRight="@id/btnManagePip"
                                     android:nextFocusUp="@id/btnManageWebRender"
                                     android:paddingHorizontal="6dp"
@@ -1660,12 +1720,63 @@
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnSleep30"
+                                    android:nextFocusDown="@id/btnManageDvrLibrary"
                                     android:nextFocusLeft="@id/btnManageMute"
                                     android:nextFocusRight="@id/btnSyncNow"
                                     android:nextFocusUp="@id/btnManageWebSniff"
                                     android:paddingHorizontal="6dp"
                                     android:text="画中画"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnManageRecord"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_focus_button"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnSleepOff"
+                                    android:nextFocusRight="@id/btnManageDvrLibrary"
+                                    android:nextFocusUp="@id/btnManageMute"
+                                    android:paddingHorizontal="6dp"
+                                    android:text="● 即时录制"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnManageDvrLibrary"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_focus_button"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnSleep30"
+                                    android:nextFocusLeft="@id/btnManageRecord"
+                                    android:nextFocusRight="@id/btnSyncNow"
+                                    android:nextFocusUp="@id/btnManagePip"
+                                    android:paddingHorizontal="6dp"
+                                    android:text="录制库 / 存储"
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
                                     android:textSize="11.5sp"
@@ -1993,13 +2104,32 @@
                             android:focusableInTouchMode="true"
                             android:fontFamily="@font/inter"
                             android:minHeight="48dp"
-                            android:nextFocusDown="@id/btnResetDefaults"
+                            android:nextFocusDown="@id/btnRestoreBuiltinSources"
                             android:nextFocusLeft="@id/btnSleep60"
                             android:nextFocusUp="@id/btnManageResetHealth"
                             android:text="导入源 / 链接"
                             android:textAllCaps="false"
                             android:textColor="@color/white"
                             android:textSize="12.5sp"
+                            android:textStyle="bold" />
+
+                        <Button
+                            android:id="@+id/btnRestoreBuiltinSources"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_focus_button"
+                            android:focusable="true"
+                            android:focusableInTouchMode="true"
+                            android:fontFamily="@font/inter"
+                            android:minHeight="48dp"
+                            android:nextFocusDown="@id/btnResetDefaults"
+                            android:nextFocusLeft="@id/btnSleep60"
+                            android:nextFocusUp="@id/btnOpenNativeImport"
+                            android:text="恢复同步内置源"
+                            android:textAllCaps="false"
+                            android:textColor="@color/selector_apple_button_text"
+                            android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <Button
@@ -2014,8 +2144,8 @@
                             android:minHeight="48dp"
                             android:nextFocusDown="@id/btnCloseManage"
                             android:nextFocusLeft="@id/btnSleep60"
-                            android:nextFocusUp="@id/btnOpenNativeImport"
-                            android:text="恢复默认源"
+                            android:nextFocusUp="@id/btnRestoreBuiltinSources"
+                            android:text="重置全部默认"
                             android:textAllCaps="false"
                             android:textColor="@color/selector_apple_danger_text"
                             android:textSize="12sp"
@@ -2216,6 +2346,319 @@
                 android:textColor="@color/white"
                 android:textSize="13sp"
                 android:textStyle="bold" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Sparkle TV-Style DVR Library & Storage Overlay -->
+    <FrameLayout
+        android:id="@+id/dvrOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#B3000000"
+        android:clickable="true"
+        android:elevation="26dp"
+        android:focusable="true"
+        android:padding="20dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/dvrCard"
+            android:layout_width="640dp"
+            android:layout_height="match_parent"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_glass_panel"
+            android:clickable="true"
+            android:elevation="12dp"
+            android:focusable="false"
+            android:orientation="vertical"
+            android:padding="18dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_dvr_record" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="@font/inter"
+                        android:text="录制库与存储位置"
+                        android:textColor="@color/white"
+                        android:textSize="16sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDvrStorageLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:fontFeatureSettings="tnum"
+                        android:maxLines="1"
+                        android:text="当前存储：设备内部存储"
+                        android:textColor="@color/tivi_text_secondary"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        android:id="@+id/tvDvrFormatSummary"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:fontFeatureSettings="tnum"
+                        android:maxLines="1"
+                        android:text="格式：TS 直播原流（推荐）"
+                        android:textColor="@color/tivi_accent_blue_soft"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnDvrSettings"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="格式与设置"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDvrChooseStorage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_focus_button"
+                    android:drawablePadding="6dp"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="存储位置"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnCloseDvr"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_focus_button_primary"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:minWidth="60dp"
+                    android:paddingHorizontal="10dp"
+                    android:text="关闭"
+                    android:textAllCaps="false"
+                    android:textColor="@color/white"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Compact Recording Library Filter Row (48dp touch targets) -->
+            <LinearLayout
+                android:id="@+id/dvrFilterBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnDvrFilterAll"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_focus_button_primary"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="全部"
+                    android:textAllCaps="false"
+                    android:textColor="@color/white"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDvrFilterCompleted"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="已完成"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDvrFilterTs"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="可转 MP4"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDvrFilterPartial"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:maxLines="1"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="已保留"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Live Active Recording Banner (Edge-to-edge card inside DVR overlay) -->
+            <LinearLayout
+                android:id="@+id/dvrActiveBanner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@drawable/bg_rec_pill"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="14dp"
+                android:paddingVertical="10dp"
+                android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvDvrActiveTitle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:maxLines="1"
+                        android:text="正在录制"
+                        android:textColor="@color/white"
+                        android:textSize="13.5sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvDvrActiveMeta"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="@font/inter"
+                        android:fontFeatureSettings="tnum"
+                        android:maxLines="1"
+                        android:text="00:00 · 0 B"
+                        android:textColor="#FFDAD8"
+                        android:textSize="11.5sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnDvrGotoChannel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_focus_button"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="边录边看"
+                    android:textAllCaps="false"
+                    android:textColor="@color/selector_apple_button_text"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <Button
+                    android:id="@+id/btnDvrStopActive"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_focus_button_primary"
+                    android:focusable="true"
+                    android:fontFamily="@font/inter"
+                    android:minHeight="48dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="停止录制"
+                    android:textAllCaps="false"
+                    android:textColor="@color/white"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvDvrEmpty"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="12dp"
+                android:layout_weight="1"
+                android:fontFamily="@font/inter"
+                android:gravity="center"
+                android:lineSpacingExtra="4dp"
+                android:text="暂无录制记录\n点击播放器上的录制圆点，或按遥控器录制键即可随时开始边录边看"
+                android:textColor="@color/tivi_text_muted"
+                android:textSize="13sp" />
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvDvrRecordings"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="10dp"
+                android:layout_weight="1"
+                android:clipToPadding="false"
+                android:paddingBottom="8dp"
+                android:visibility="gone" />
         </LinearLayout>
     </FrameLayout>
 

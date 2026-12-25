@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_cc_section"
+    android:clickable="true"
+    android:focusable="false"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="12dp"
+    android:paddingVertical="10dp">
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tvRecItemChannel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:text="频道名称"
+                android:textColor="@color/white"
+                android:textSize="13.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvRecItemFormat"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_rec_pill"
+                android:fontFamily="@font/inter"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="2dp"
+                android:text="TS"
+                android:textColor="@color/white"
+                android:textSize="9.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvRecItemStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/bg_badge_pill"
+                android:fontFamily="@font/inter"
+                android:maxLines="1"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="2dp"
+                android:text="已完成"
+                android:textColor="@color/tivi_accent_blue_soft"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvRecItemMeta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:ellipsize="end"
+            android:fontFamily="@font/inter"
+            android:fontFeatureSettings="tnum"
+            android:maxLines="1"
+            android:text="00:00 · 0 MB · 设备内部存储"
+            android:textColor="@color/tivi_text_secondary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/tvRecItemStitchInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:ellipsize="end"
+            android:fontFamily="@font/inter"
+            android:fontFeatureSettings="tnum"
+            android:maxLines="1"
+            android:text="无缝拼接 3 段 · 断流自动续录 1 次"
+            android:textColor="@color/tivi_accent_amber"
+            android:textSize="10.5sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+    <Button
+        android:id="@+id/btnRecItemExportMp4"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/bg_focus_button"
+        android:focusable="true"
+        android:fontFamily="@font/inter"
+        android:minHeight="48dp"
+        android:minWidth="64dp"
+        android:paddingHorizontal="10dp"
+        android:text="转 MP4"
+        android:textAllCaps="false"
+        android:textColor="@color/selector_apple_button_text"
+        android:textSize="11.5sp"
+        android:textStyle="bold" />
+
+    <Button
+        android:id="@+id/btnRecItemPlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="5dp"
+        android:background="@drawable/bg_focus_button_primary"
+        android:focusable="true"
+        android:fontFamily="@font/inter"
+        android:minHeight="48dp"
+        android:minWidth="58dp"
+        android:paddingHorizontal="10dp"
+        android:text="回放"
+        android:textAllCaps="false"
+        android:textColor="@color/white"
+        android:textSize="11.5sp"
+        android:textStyle="bold" />
+
+    <ImageButton
+        android:id="@+id/btnRecItemDelete"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginStart="4dp"
+        android:background="@drawable/bg_focus_button"
+        android:contentDescription="删除此录像"
+        android:focusable="true"
+        android:padding="13dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_apple_trash" />
+</LinearLayout>

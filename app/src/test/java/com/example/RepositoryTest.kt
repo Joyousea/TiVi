@@ -544,4 +544,87 @@ class RepositoryTest {
             server.stop(0)
         }
     }
+
+    @Test
+    fun `previewMixedPlaylist and parseMixedPlaylist support bare YouTube URLs and share text`() {
+        val raw = """
+            推荐频道 https://youtu.be/gCNeDWCI0vo?si=abc
+            https://www.youtube.com/@TVBSNEWS01/live
+        """.trimIndent()
+
+        val preview = Repository.previewMixedPlaylist(raw, Repository.GROUP_CUSTOM)
+        assertEquals("YouTube 直播源", preview.formatLabel)
+        assertEquals(2, preview.channelCount)
+        assertTrue(preview.groups.contains(Repository.GROUP_YOUTUBE))
+
+        val parsed = Repository.parseMixedPlaylist(raw, Repository.GROUP_CUSTOM)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed.all { it.group == Repository.GROUP_YOUTUBE })
+        assertTrue(parsed.all { it.sources.all { s -> s.engine == EngineType.WEB } })
+        assertTrue(parsed.any { it.sources.first().url == "https://www.youtube.com/watch?v=gCNeDWCI0vo" })
+        assertTrue(parsed.any { it.sources.first().url == "https://www.youtube.com/@TVBSNEWS01/live" })
+    }
+
+    @Test
+    fun `built-in channel and source deletions persist across restart and restoreBuiltinSources recovers them cleanly`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val instanceField = Repository::class.java.getDeclaredField("instance").apply { isAccessible = true }
+        val initializedField = Repository::class.java.getDeclaredField("initialized").apply { isAccessible = true }
+        instanceField.set(null, null)
+
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        val customChannel = com.example.model.Channel(
+            id = "user_keep_custom_1",
+            name = "我的保留自定义台",
+            group = Repository.GROUP_CUSTOM,
+            sources = mutableListOf(com.example.model.StreamSource("https://custom.example.com/keep.m3u8", EngineType.EXO, label = "线路1")),
+            sourceType = SourceType.CUSTOM
+        )
+        repo.addOrUpdateCustomChannel(customChannel)
+        repo.toggleFavoriteChannel(customChannel.id)
+
+        val allBefore = repo.getChannelsSnapshot()
+        val builtinToDelete = allBefore.first { it.group == Repository.OFFICIAL_WEB_GROUP }
+        val multiSourceBuiltin = allBefore.first { it.id != builtinToDelete.id && it.sources.size >= 2 }
+        val removedSrcUrl = multiSourceBuiltin.sources.first().url
+        val initialBuiltinTotal = allBefore.size
+        val initialMultiSourceCount = multiSourceBuiltin.sources.size
+
+        // Delete one built-in channel and one built-in source line
+        assertTrue(repo.removeChannel(builtinToDelete.id))
+        val (srcRemoved, chRemoved) = repo.removeChannelSource(multiSourceBuiltin.id, 0)
+        assertTrue(srcRemoved)
+        assertFalse(chRemoved)
+
+        val (dismissedCh, dismissedSrc) = repo.getDismissedBuiltinCounts()
+        assertTrue(dismissedCh >= 1)
+        assertEquals(1, dismissedSrc)
+
+        // Simulate cold restart on the same app filesDir by clearing initialized flag and singleton
+        initializedField.setBoolean(repo, false)
+        instanceField.set(null, null)
+
+        val restarted = Repository.getInstance(context)
+        val afterRestart = restarted.getChannelsSnapshot()
+        assertFalse("Deleted built-in channel must stay deleted after restart", afterRestart.any { it.id == builtinToDelete.id })
+        val restartedMulti = afterRestart.firstOrNull { it.id == multiSourceBuiltin.id }
+        assertNotNull(restartedMulti)
+        assertFalse("Deleted built-in source line must stay deleted after restart", restartedMulti!!.sources.any { it.url == removedSrcUrl })
+        assertEquals(initialMultiSourceCount - 1, restartedMulti.sources.size)
+
+        // One-tap restore built-in sources must recover deleted built-ins AND keep custom channel & favorite
+        val restoreRes = restarted.restoreBuiltinSources()
+        assertTrue(restoreRes.restoredChannels >= 1)
+        assertTrue(restoreRes.restoredSources >= 1)
+
+        val afterRestore = restarted.getChannelsSnapshot()
+        assertEquals(initialBuiltinTotal, afterRestore.size)
+        assertTrue(afterRestore.any { it.id == builtinToDelete.id })
+        assertTrue(afterRestore.first { it.id == multiSourceBuiltin.id }.sources.any { it.url == removedSrcUrl })
+        assertTrue("User custom channel must be preserved", afterRestore.any { it.id == customChannel.id })
+        assertTrue("User favorite must be preserved", customChannel.id in restarted.getFavoriteChannelIdsSnapshot())
+        assertEquals(0 to 0, restarted.getDismissedBuiltinCounts())
+    }
 }

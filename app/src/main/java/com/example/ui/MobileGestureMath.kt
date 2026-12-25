@@ -7,8 +7,12 @@ package com.example.ui
 object MobileGestureMath {
     const val BRIGHTNESS_ZONE_RATIO = 0.28f
     const val VOLUME_ZONE_RATIO = 0.72f
+    const val TABLET_BRIGHTNESS_ZONE_RATIO = 0.22f
+    const val TABLET_VOLUME_ZONE_RATIO = 0.78f
     const val LEFT_TAP_ZONE_RATIO = 0.34f
     const val RIGHT_TAP_ZONE_RATIO = 0.68f
+    const val TABLET_LEFT_TAP_ZONE_RATIO = 0.28f
+    const val TABLET_RIGHT_TAP_ZONE_RATIO = 0.72f
     const val MIN_BRIGHTNESS = 0.02f
     const val MAX_BRIGHTNESS = 1.0f
     const val PINCH_ZOOM_IN_THRESHOLD = 1.14f
@@ -32,24 +36,50 @@ object MobileGestureMath {
         RIGHT_CONTROLS
     }
 
-    fun classifyVerticalZone(downX: Float, widthPx: Int): VerticalDragMode {
+    fun classifyVerticalZone(downX: Float, widthPx: Int, isTablet: Boolean = false): VerticalDragMode {
         if (widthPx <= 0) return VerticalDragMode.CHANNEL_SWIPE
         val ratio = (downX / widthPx.toFloat()).coerceIn(0f, 1f)
+        val leftEdge = if (isTablet) TABLET_BRIGHTNESS_ZONE_RATIO else BRIGHTNESS_ZONE_RATIO
+        val rightEdge = if (isTablet) TABLET_VOLUME_ZONE_RATIO else VOLUME_ZONE_RATIO
         return when {
-            ratio < BRIGHTNESS_ZONE_RATIO -> VerticalDragMode.BRIGHTNESS
-            ratio > VOLUME_ZONE_RATIO -> VerticalDragMode.VOLUME
+            ratio < leftEdge -> VerticalDragMode.BRIGHTNESS
+            ratio > rightEdge -> VerticalDragMode.VOLUME
             else -> VerticalDragMode.CHANNEL_SWIPE
         }
     }
 
-    fun classifyTapZone(downX: Float, widthPx: Int): TapZone {
+    fun classifyTapZone(downX: Float, widthPx: Int, isTablet: Boolean = false): TapZone {
         if (widthPx <= 0) return TapZone.CENTER_CONTROLS
         val ratio = (downX / widthPx.toFloat()).coerceIn(0f, 1f)
+        val leftEdge = if (isTablet) TABLET_LEFT_TAP_ZONE_RATIO else LEFT_TAP_ZONE_RATIO
+        val rightEdge = if (isTablet) TABLET_RIGHT_TAP_ZONE_RATIO else RIGHT_TAP_ZONE_RATIO
         return when {
-            ratio <= LEFT_TAP_ZONE_RATIO -> TapZone.LEFT_DRAWER
-            ratio >= RIGHT_TAP_ZONE_RATIO -> TapZone.RIGHT_CONTROLS
+            ratio <= leftEdge -> TapZone.LEFT_DRAWER
+            ratio >= rightEdge -> TapZone.RIGHT_CONTROLS
             else -> TapZone.CENTER_CONTROLS
         }
+    }
+
+    fun shouldCloseDrawerOnSwipe(dxPx: Float, dyPx: Float, thresholdPx: Float): Boolean {
+        if (thresholdPx <= 0f) return false
+        return dxPx <= -thresholdPx && kotlin.math.abs(dxPx) > kotlin.math.abs(dyPx) * 1.75f
+    }
+
+    fun computeAdaptiveQrSizePx(windowHeightPx: Int, windowWidthPx: Int, density: Float): Int {
+        val safeDensity = density.coerceAtLeast(1f)
+        val minPx = (148f * safeDensity).toInt()
+        val maxPx = (260f * safeDensity).toInt()
+        val maxByHeight = windowHeightPx - (196f * safeDensity).toInt()
+        val maxByWidth = (windowWidthPx * 0.52f).toInt()
+        val target = minOf(maxByHeight, maxByWidth)
+        return target.coerceIn(minPx, maxPx)
+    }
+
+    fun computeDialogCardWidthPx(windowWidthPx: Int, maxDp: Float, ratio: Float, density: Float): Int {
+        val safeDensity = density.coerceAtLeast(1f)
+        val maxPx = (maxDp * safeDensity).toInt()
+        val byRatio = (windowWidthPx * ratio.coerceIn(0.4f, 1f)).toInt()
+        return minOf(maxPx, byRatio).coerceAtLeast(minOf(windowWidthPx, (260f * safeDensity).toInt()))
     }
 
     /**

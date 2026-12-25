@@ -17,6 +17,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -257,6 +258,7 @@ class ExoPlayerController(
         val renderersFactory = DefaultRenderersFactory(appContext)
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(codecSelector)
+            .setExtensionRendererMode(resolveExtensionRendererMode(preferSoftware))
         val (maxW, maxH) = resolveAdaptiveVideoCap(isProbablyEmulator())
         val trackSelector = DefaultTrackSelector(appContext).apply {
             setParameters(
@@ -337,9 +339,16 @@ class ExoPlayerController(
 
     fun isUsingSoftwareDecoder(): Boolean = useSoftwareDecoder
 
-    fun getDecoderModeLabel(): String = if (useSoftwareDecoder) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
+    fun getDecoderModeLabel(): String {
+        val base = if (useSoftwareDecoder) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
+        return if (isFfmpegAudioExtensionAvailable()) "$base · FFmpeg音频" else base
+    }
 
     fun getShortDecoderLabel(): String = if (useSoftwareDecoder) "软解" else "硬解"
+
+    fun isFfmpegAudioAvailable(): Boolean = isFfmpegAudioExtensionAvailable()
+
+    fun getAudioExtensionLabel(): String = if (isFfmpegAudioExtensionAvailable()) "FFmpeg音频" else ""
 
     private fun rebuildPlayerAndReload(preferSoftware: Boolean) {
         val savedSessionId = activeSessionId
@@ -469,6 +478,43 @@ class ExoPlayerController(
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
         scheduleBufferingTimeout(sessionId)
+    }
+
+    fun getSharedOkHttpClient(): OkHttpClient = okHttpClient
+
+    fun playLocalUris(
+        sessionId: Long,
+        uris: List<android.net.Uri>,
+        mimeType: String? = MimeTypes.VIDEO_MP2T
+    ) {
+        if (uris.isEmpty()) {
+            callbacks.onStreamError(sessionId, "录像文件为空或已被删除")
+            return
+        }
+        activeSessionId = sessionId
+        mainHandler.post {
+            if (sessionId != activeSessionId) return@post
+            cancelBufferingTimeout()
+            cancelStallWatchdog()
+            activeResolvedUrl = uris.first().toString()
+            activeMimeType = mimeType
+            hasRetriedWithoutMimeType = false
+            hasRenderedFirstFrame = false
+            sessionStartTimeMs = System.currentTimeMillis()
+            rebufferCountInSession = 0
+            playerView.alpha = 1f
+            playerView.visibility = View.VISIBLE
+            val mediaItems = uris.map { uri ->
+                MediaItem.Builder()
+                    .setUri(uri)
+                    .apply { if (!mimeType.isNullOrBlank()) setMimeType(mimeType) }
+                    .build()
+            }
+            exoPlayer.setMediaItems(mediaItems, /* resetPosition = */ true)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+            callbacks.onLoadingStateChanged(sessionId, true)
+        }
     }
 
     /**
@@ -804,6 +850,20 @@ class ExoPlayerController(
 
         const val DECODER_LABEL_HARDWARE = "解码模式：硬件加速"
         const val DECODER_LABEL_SOFTWARE = "解码模式：系统软解"
+
+        fun resolveExtensionRendererMode(preferSoftware: Boolean): Int {
+            return if (preferSoftware) {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            } else {
+                DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            }
+        }
+
+        fun isFfmpegAudioExtensionAvailable(): Boolean = try {
+            FfmpegLibrary.isAvailable()
+        } catch (_: Throwable) {
+            false
+        }
 
         private val RESIZE_MODES = listOf(
             AspectRatioFrameLayout.RESIZE_MODE_FIT to "画面比例：原始比例",

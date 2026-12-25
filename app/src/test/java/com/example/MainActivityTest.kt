@@ -175,4 +175,71 @@ class MainActivityTest {
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertEquals(View.GONE, manageOverlay.visibility)
     }
+
+    @Test
+    fun `enhanced TV remote supports numeric editing, media keys, color keys, and last channel recall`() {
+        val activity = launchActivity()
+        val numericCard = activity.findViewById<LinearLayout>(R.id.numericJumpCard)
+        val tvNumericInput = activity.findViewById<TextView>(R.id.tvNumericInput)
+        val osdName = activity.findViewById<TextView>(R.id.tvOsdChannelName)
+        val drawerPanel = activity.findViewById<LinearLayout>(R.id.drawerPanel)
+        val manageOverlay = activity.findViewById<View>(R.id.manageDialogOverlay)
+
+        // 1. Enter "12", DEL backspaces to "1", ENTER commits immediately without opening drawer
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_1))
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_2))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("12", tvNumericInput.text.toString())
+
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("1", tvNumericInput.text.toString())
+
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, numericCard.visibility)
+        assertEquals(View.GONE, drawerPanel.visibility)
+        val firstChannelName = osdName.text.toString()
+        assertTrue(firstChannelName.isNotBlank())
+
+        // 2. Numeric BACK cancels jump card cleanly
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_9))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, numericCard.visibility)
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, numericCard.visibility)
+
+        // 3. Switch to channel 2, then press LAST_CHANNEL to recall channel 1
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_2))
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val secondChannelName = osdName.text.toString()
+        assertTrue(secondChannelName.isNotBlank())
+
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_LAST_CHANNEL))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(firstChannelName, osdName.text.toString())
+
+        // 4. GUIDE opens drawer, BACK closes; PROG_BLUE opens Control Center, BACK closes
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_GUIDE))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, drawerPanel.visibility)
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, drawerPanel.visibility)
+
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_PROG_BLUE))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.VISIBLE, manageOverlay.visibility)
+        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(View.GONE, manageOverlay.visibility)
+
+        // 5. Media play/pause & mute keys are handled without crashing
+        assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)))
+        assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_VOLUME_MUTE)))
+        assertTrue(activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BOOKMARK)))
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+    }
 }

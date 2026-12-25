@@ -46,4 +46,52 @@ class MobileGestureMathTest {
         assertEquals(MobileGestureMath.PinchAction.FIT_ORIGINAL, MobileGestureMath.computePinchAction(0.8f))
         assertEquals(MobileGestureMath.PinchAction.NONE, MobileGestureMath.computePinchAction(1.0f))
     }
+
+    @Test
+    fun `tablet zones keep wider center area for channel swipe and controls`() {
+        val width = 1000
+        // 25% is brightness on phone, but center channel swipe on tablet
+        assertEquals(MobileGestureMath.VerticalDragMode.BRIGHTNESS, MobileGestureMath.classifyVerticalZone(250f, width, isTablet = false))
+        assertEquals(MobileGestureMath.VerticalDragMode.CHANNEL_SWIPE, MobileGestureMath.classifyVerticalZone(250f, width, isTablet = true))
+        // 75% is volume on phone, but center channel swipe on tablet
+        assertEquals(MobileGestureMath.VerticalDragMode.VOLUME, MobileGestureMath.classifyVerticalZone(750f, width, isTablet = false))
+        assertEquals(MobileGestureMath.VerticalDragMode.CHANNEL_SWIPE, MobileGestureMath.classifyVerticalZone(750f, width, isTablet = true))
+        // 30% is drawer on phone, center controls on tablet
+        assertEquals(MobileGestureMath.TapZone.LEFT_DRAWER, MobileGestureMath.classifyTapZone(300f, width, isTablet = false))
+        assertEquals(MobileGestureMath.TapZone.CENTER_CONTROLS, MobileGestureMath.classifyTapZone(300f, width, isTablet = true))
+    }
+
+    @Test
+    fun `shouldCloseDrawerOnSwipe requires deliberate horizontal left drag`() {
+        assertEquals(true, MobileGestureMath.shouldCloseDrawerOnSwipe(dxPx = -120f, dyPx = 15f, thresholdPx = 64f))
+        assertEquals(false, MobileGestureMath.shouldCloseDrawerOnSwipe(dxPx = -50f, dyPx = 5f, thresholdPx = 64f))
+        assertEquals(false, MobileGestureMath.shouldCloseDrawerOnSwipe(dxPx = -100f, dyPx = 80f, thresholdPx = 64f))
+        assertEquals(false, MobileGestureMath.shouldCloseDrawerOnSwipe(dxPx = 120f, dyPx = 0f, thresholdPx = 64f))
+    }
+
+    @Test
+    fun `adaptive QR and dialog widths fit short landscape phones and large tablets`() {
+        val d = 2f
+        val shortPhoneQr = MobileGestureMath.computeAdaptiveQrSizePx(
+            windowHeightPx = (360 * d).toInt(),
+            windowWidthPx = (800 * d).toInt(),
+            density = d
+        )
+        assertEquals((164 * d).toInt(), shortPhoneQr)
+
+        val tabletQr = MobileGestureMath.computeAdaptiveQrSizePx(
+            windowHeightPx = (800 * d).toInt(),
+            windowWidthPx = (1280 * d).toInt(),
+            density = d
+        )
+        assertEquals((260 * d).toInt(), tabletQr)
+
+        val tabletImportW = MobileGestureMath.computeDialogCardWidthPx(
+            windowWidthPx = (1280 * d).toInt(),
+            maxDp = 640f,
+            ratio = 0.92f,
+            density = d
+        )
+        assertEquals((640 * d).toInt(), tabletImportW)
+    }
 }

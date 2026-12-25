@@ -555,6 +555,63 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `YouTubeStreamResolver enhanced parsing supports live shorts v params normalization fallbacks and VOD progressive mp4`() {
+        val yt = com.example.player.YouTubeStreamResolver
+        assertEquals("gCNeDWCI0vo", yt.extractDirectVideoId("https://www.youtube.com/live/gCNeDWCI0vo?feature=share"))
+        assertEquals("dQw4w9WgXcQ", yt.extractDirectVideoId("https://www.youtube.com/shorts/dQw4w9WgXcQ?si=xyz"))
+        assertEquals("dQw4w9WgXcQ", yt.extractDirectVideoId("https://www.youtube.com/v/dQw4w9WgXcQ"))
+        assertEquals("LuKwFajn37U", yt.extractDirectVideoId("https://m.youtube.com/watch?foo=1&v=LuKwFajn37U&si=strip"))
+        assertEquals("LuKwFajn37U", yt.extractDirectVideoId("https://music.youtube.com/watch?v=LuKwFajn37U&si=strip"))
+        org.junit.Assert.assertNull(yt.extractDirectVideoId("https://www.youtube.com/results?prev=LuKwFajn37U"))
+
+        assertEquals(
+            "https://www.youtube.com/watch?v=LuKwFajn37U",
+            yt.normalizeYouTubeUrl("https://youtu.be/LuKwFajn37U?si=abc&utm_source=wechat")
+        )
+        assertEquals(
+            "https://www.youtube.com/@TVBSNEWS01/live",
+            yt.normalizeYouTubeUrl("https://m.youtube.com/@TVBSNEWS01/live?feature=share&pp=ygU")
+        )
+
+        val shareText = "推荐这个直播！https://youtu.be/gCNeDWCI0vo?si=abc，备用 https://www.youtube.com/@TVBSNEWS01/live)"
+        assertEquals(
+            listOf(
+                "https://www.youtube.com/watch?v=gCNeDWCI0vo",
+                "https://www.youtube.com/@TVBSNEWS01/live"
+            ),
+            yt.extractAllYouTubeUrls(shareText)
+        )
+
+        assertEquals(
+            listOf("https://www.youtube.com/@Demo/streams", "https://www.youtube.com/@Demo/videos"),
+            yt.buildChannelFallbackUrls("https://www.youtube.com/@Demo/live")
+        )
+
+        val mixedLiveHtml = """
+            {"videoRenderer":{"videoId":"OLDVOD12345","title":{"runs":[{"text":"Old VOD"}]}}}
+            {"videoRenderer":{"videoId":"LIVNOW98765","badges":[{"metadataBadgeRenderer":{"style":"BADGE_STYLE_TYPE_LIVE_NOW"}}]}}
+        """.trimIndent()
+        val livePicked = yt.extractVideoIdFromHtml(mixedLiveHtml)
+        assertEquals("LIVNOW98765", livePicked?.videoId)
+        assertEquals(true, livePicked?.isLive)
+
+        val vodProgressiveJson = """
+            {"playabilityStatus":{"status":"OK"},"streamingData":{"formats":[
+              {"mimeType":"video/mp4; codecs=\"avc1\"","height":360,"url":"https://rr1.googlevideo.com/360.mp4"},
+              {"mimeType":"video/mp4; codecs=\"avc1\"","height":720,"url":"https://rr1.googlevideo.com/720.mp4"},
+              {"mimeType":"video/mp4; codecs=\"avc1\"","height":1080,"signatureCipher":"s=encrypted"}
+            ]}}
+        """.trimIndent()
+        assertEquals(
+            "https://rr1.googlevideo.com/720.mp4",
+            yt.extractBestStreamUrlFromInnerTubeJson(vodProgressiveJson, preferLive = false)
+        )
+        org.junit.Assert.assertNull(
+            yt.extractBestStreamUrlFromInnerTubeJson(vodProgressiveJson, preferLive = true)
+        )
+    }
+
+    @Test
     fun `SourceHealthTracker ranks faster healthy sources first, penalizes jitter, and cools down failures`() {
         var now = 1_000_000L
         val tracker = com.example.player.SourceHealthTracker { now }

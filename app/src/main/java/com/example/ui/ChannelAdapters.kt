@@ -629,7 +629,8 @@ class ChannelAdapter(
 }
 
 class SourcePickerAdapter(
-    private val onSourceSelected: (Int) -> Unit
+    private val onSourceSelected: (Int) -> Unit,
+    private val onSourceDeleted: ((Int) -> Unit)? = null
 ) : RecyclerView.Adapter<SourcePickerAdapter.SourceViewHolder>() {
 
     private val items = mutableListOf<SourcePickerEntry>()
@@ -687,6 +688,13 @@ class SourcePickerAdapter(
             val adapterPos = holder.bindingAdapterPosition
             if (adapterPos != RecyclerView.NO_POSITION) {
                 onSourceSelected(items[adapterPos].index)
+            }
+        }
+        holder.binding.btnDeleteSource.visibility = if (onSourceDeleted != null) View.VISIBLE else View.GONE
+        holder.binding.btnDeleteSource.setOnClickListener {
+            val adapterPos = holder.bindingAdapterPosition
+            if (adapterPos != RecyclerView.NO_POSITION && adapterPos in items.indices) {
+                onSourceDeleted?.invoke(items[adapterPos].index)
             }
         }
     }

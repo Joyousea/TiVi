@@ -372,4 +372,181 @@ class LocalWebServerAndUtilsTest {
             server.stop()
         }
     }
+
+    @Test
+    fun `web server supports delete_source and restore-builtin endpoints with dismissed counts`() = runBlocking(Dispatchers.IO) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        repo.resetToDefaults()
+
+        val server = LocalWebServer.startAvailable(
+            context = context,
+            repository = repo,
+            remoteListener = object : LocalWebServer.RemoteControlListener {
+                override fun onRemoteUp() = Unit
+                override fun onRemoteDown() = Unit
+                override fun onRemoteNextSource() = Unit
+                override fun onRemoteToggleRawMode() = Unit
+                override fun onRemoteReload() = Unit
+                override fun onRemotePlayChannel(channelId: String) = Unit
+            },
+            preferredPort = 18151
+        )
+        val baseUrl = "http://127.0.0.1:${server.boundPort}"
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        try {
+            val all = repo.getChannelsSnapshot()
+            val single = all.first { it.group == Repository.OFFICIAL_WEB_GROUP }
+            val multi = all.first { it.id != single.id && it.sources.size >= 2 }
+
+            // Delete a built-in channel via POST /api/channels
+            client.newCall(
+                Request.Builder()
+                    .url("$baseUrl/api/channels")
+                    .post("""{"action":"delete","id":"${single.id}"}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res ->
+                assertEquals(200, res.code)
+                assertTrue(res.body?.string().orEmpty().contains("\"ok\":true"))
+            }
+
+            // Delete a single source line via POST /api/channels action=delete_source
+            client.newCall(
+                Request.Builder()
+                    .url("$baseUrl/api/channels")
+                    .post("""{"action":"delete_source","id":"${multi.id}","sourceIndex":0}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res ->
+                assertEquals(200, res.code)
+                val body = res.body?.string().orEmpty()
+                assertTrue(body.contains("\"ok\":true"))
+                assertTrue(body.contains("\"channelRemoved\":false"))
+            }
+
+            // Verify /api/status reports dismissed counts
+            client.newCall(Request.Builder().url("$baseUrl/api/status").build()).execute().use { res ->
+                assertEquals(200, res.code)
+                val body = res.body?.string().orEmpty()
+                assertTrue(body.contains("\"dismissedBuiltinChannels\":1"))
+                assertTrue(body.contains("\"dismissedBuiltinSources\":1"))
+            }
+
+            // One-tap restore built-in sources
+            client.newCall(
+                Request.Builder()
+                    .url("$baseUrl/api/system/restore-builtin")
+                    .post("""{"syncRemote":false}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { res ->
+                assertEquals(200, res.code)
+                val body = res.body?.string().orEmpty()
+                assertTrue(body.contains("\"ok\":true"))
+                assertTrue(body.contains("\"restoredChannels\":1"))
+            }
+
+            assertEquals(0 to 0, repo.getDismissedBuiltinCounts())
+            assertEquals(all.size, repo.getChannelsSnapshot().size)
+        } finally {
+            client.connectionPool.evictAll()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun `remote endpoint supports enhanced dpad, recall, favorite, overlays, volume steppers, and numeric jump`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val repo = Repository.getInstance(context)
+        val events = mutableListOf<String>()
+
+        val server = LocalWebServer.startAvailable(
+            context = context,
+            repository = repo,
+            remoteListener = object : LocalWebServer.RemoteControlListener {
+                override fun onRemoteUp() = Unit
+                override fun onRemoteDown() = Unit
+                override fun onRemoteNextSource() = Unit
+                override fun onRemoteToggleRawMode() = Unit
+                override fun onRemoteReload() = Unit
+                override fun onRemotePlayChannel(channelId: String) = Unit
+                override fun onRemoteLastChannel() { events.add("LAST_CHANNEL") }
+                override fun onRemoteFavoriteCurrent() { events.add("FAV_CURRENT") }
+                override fun onRemoteToggleDrawer() { events.add("TOGGLE_DRAWER") }
+                override fun onRemoteOpenSources() { events.add("OPEN_SOURCES") }
+                override fun onRemoteToggleManage() { events.add("TOGGLE_MANAGE") }
+                override fun onRemoteAdjustVolume(deltaStep: Int) { events.add("VOL:$deltaStep") }
+                override fun onRemoteJumpNumber(channelNumber: Int) { events.add("JUMP:$channelNumber") }
+                override fun onRemoteKey(keyName: String) { events.add("KEY:$keyName") }
+            },
+            preferredPort = 18155
+        )
+        val baseUrl = "http://127.0.0.1:${server.boundPort}"
+        val client = OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        try {
+            runBlocking(Dispatchers.IO) {
+                for (payload in listOf(
+                    """{"command":"LAST_CHANNEL"}""",
+                    """{"command":"FAV_CURRENT"}""",
+                    """{"command":"TOGGLE_DRAWER"}""",
+                    """{"command":"OPEN_SOURCES"}""",
+                    """{"command":"TOGGLE_MANAGE"}""",
+                    """{"command":"VOL_UP","value":2}""",
+                    """{"command":"VOL_DOWN"}""",
+                    """{"command":"JUMP_NUMBER","value":12}""",
+                    """{"command":"DPAD_LEFT"}""",
+                    """{"command":"OK"}""",
+                    """{"command":"BACK"}""",
+                    """{"command":"MENU"}"""
+                )) {
+                    client.newCall(
+                        Request.Builder()
+                            .url("$baseUrl/api/remote")
+                            .post(payload.toRequestBody("application/json".toMediaType()))
+                            .build()
+                    ).execute().use { res -> assertEquals(200, res.code) }
+                }
+
+                // Invalid jump number & unknown command rejected with 400
+                for (bad in listOf(
+                    """{"command":"JUMP_NUMBER","value":0}""",
+                    """{"command":"JUMP_NUMBER"}""",
+                    """{"command":"UNKNOWN_CMD"}"""
+                )) {
+                    client.newCall(
+                        Request.Builder()
+                            .url("$baseUrl/api/remote")
+                            .post(bad.toRequestBody("application/json".toMediaType()))
+                            .build()
+                    ).execute().use { res -> assertEquals(400, res.code) }
+                }
+            }
+
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(
+                listOf(
+                    "LAST_CHANNEL",
+                    "FAV_CURRENT",
+                    "TOGGLE_DRAWER",
+                    "OPEN_SOURCES",
+                    "TOGGLE_MANAGE",
+                    "VOL:2",
+                    "VOL:-1",
+                    "JUMP:12",
+                    "KEY:DPAD_LEFT",
+                    "KEY:OK",
+                    "KEY:BACK",
+                    "KEY:MENU"
+                ),
+                events
+            )
+        } finally {
+            client.connectionPool.evictAll()
+            server.stop()
+        }
+    }
 }

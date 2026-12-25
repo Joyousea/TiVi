@@ -113,11 +113,138 @@ class Repository private constructor(private val appContext: Context) {
                     channelsCache[sameIdx] = existing.copy(group = normalized.group, logo = normalized.logo.ifBlank { existing.logo }, sources = merged)
                 } else channelsCache.add(normalized)
             }
+            unDismissChannelLocked(normalized)
             commitChannelsLocked()
         }
     }
 
-    suspend fun removeChannel(channelId: String): Boolean { ensureInitialized(); return mutex.withLock { channelsCache.removeAll { it.id == channelId }.also { if (it) commitChannelsLocked() } } }
+    suspend fun removeChannel(channelId: String): Boolean {
+        ensureInitialized()
+        return mutex.withLock {
+            val target = channelsCache.firstOrNull { it.id == channelId } ?: return@withLock false
+            val removed = channelsCache.removeAll { it.id == channelId }
+            if (!removed) return@withLock false
+            val updatedFavs = configCache.favoriteChannelIds.filterNot { it == channelId }
+            val newDismissedKeys = LinkedHashSet(configCache.dismissedChannelKeys).apply {
+                addAll(channelDismissalKeys(target))
+            }.toList()
+            configCache = configCache.copy(
+                favoriteChannelIds = updatedFavs,
+                dismissedChannelKeys = newDismissedKeys
+            )
+            withContext(Dispatchers.IO) { persistConfigLocked() }
+            emitConfigLocked()
+            commitChannelsLocked()
+            true
+        }
+    }
+
+    /**
+     * Deletes a single source line from a channel (built-in or custom) and persists a tombstone
+     * so the deleted line won't reappear on restart or subscription sync.
+     * Returns true if removed, and sets channelRemoved=true when the last line was deleted.
+     */
+    suspend fun removeChannelSource(channelId: String, sourceIndex: Int): Pair<Boolean, Boolean> {
+        ensureInitialized()
+        return mutex.withLock {
+            val idx = channelsCache.indexOfFirst { it.id == channelId }
+            val ch = channelsCache.getOrNull(idx) ?: return@withLock (false to false)
+            if (sourceIndex !in ch.sources.indices) return@withLock (false to false)
+            val removedSource = ch.sources[sourceIndex]
+            val srcKey = sourceDismissalKey(ch.name, removedSource.url)
+            if (ch.sources.size <= 1) {
+                channelsCache.removeAt(idx)
+                val updatedFavs = configCache.favoriteChannelIds.filterNot { it == channelId }
+                val newDismissedKeys = LinkedHashSet(configCache.dismissedChannelKeys).apply {
+                    addAll(channelDismissalKeys(ch))
+                }.toList()
+                val newDismissedSources = LinkedHashSet(configCache.dismissedSourceUrls).apply {
+                    if (srcKey.isNotBlank()) add(srcKey)
+                }.toList()
+                configCache = configCache.copy(
+                    favoriteChannelIds = updatedFavs,
+                    dismissedChannelKeys = newDismissedKeys,
+                    dismissedSourceUrls = newDismissedSources
+                )
+                withContext(Dispatchers.IO) { persistConfigLocked() }
+                emitConfigLocked()
+                commitChannelsLocked()
+                return@withLock (true to true)
+            }
+            val updatedSources = ch.sources.map { it.copy() }.toMutableList().apply {
+                removeAt(sourceIndex)
+            }
+            for (i in updatedSources.indices) {
+                val curLabel = updatedSources[i].label
+                if (curLabel.startsWith("线路")) {
+                    updatedSources[i] = updatedSources[i].copy(label = "线路${i + 1}")
+                }
+            }
+            channelsCache[idx] = ch.copy(sources = updatedSources)
+            if (srcKey.isNotBlank()) {
+                val newDismissedSources = LinkedHashSet(configCache.dismissedSourceUrls).apply { add(srcKey) }.toList()
+                configCache = configCache.copy(dismissedSourceUrls = newDismissedSources)
+                withContext(Dispatchers.IO) { persistConfigLocked() }
+                emitConfigLocked()
+            }
+            commitChannelsLocked()
+            true to false
+        }
+    }
+
+    /** Returns counts of user-dismissed built-in/synced channels and source lines. */
+    fun getDismissedBuiltinCounts(): Pair<Int, Int> {
+        val cfg = _config.value
+        val chCount = cfg.dismissedChannelKeys.count { it.startsWith("id:") }
+        val srcCount = cfg.dismissedSourceUrls.size
+        return chCount to srcCount
+    }
+
+    /**
+     * One-tap restore & merge of all built-in channels and source lines (clearing tombstones)
+     * while preserving user custom channels, custom scripts, favorites, and custom subscriptions.
+     */
+    suspend fun restoreBuiltinSources(): RestoreBuiltinResult {
+        ensureInitialized()
+        val (defaultWeb, defaultExtraWeb, defaultIptv) = withContext(Dispatchers.IO) {
+            val web = loadDefaultWebChannelsFromAssets()
+            val extra = loadDefaultExtraWebChannelsFromAssets()
+            val iptv = loadDefaultIptvChannelsFromAssets(web + extra)
+            Triple(web, extra, iptv)
+        }
+        return mutex.withLock {
+            val beforeChannelCount = channelsCache.size
+            val beforeSourceCount = channelsCache.sumOf { it.sources.size }
+
+            configCache = configCache.copy(
+                subscriptions = LinkedHashSet(configCache.subscriptions).apply { addAll(DEFAULT_SUBSCRIPTIONS) }.toList(),
+                dismissedChannelKeys = emptyList(),
+                dismissedSourceUrls = emptyList()
+            )
+
+            mergeMissingOfficialWebChannelsLocked(defaultWeb)
+            mergeMissingBuiltinExtraWebChannelsLocked(defaultExtraWeb)
+            mergeMissingBuiltinIptvChannelsLocked(defaultIptv)
+            mergeMissingBuiltinDefaultM3uChannelsLocked(allowEmptySubscriptionBase = true)
+            pruneDeadNewsKidsSourcesLocked()
+
+            val sorted = sortChannelsByGroupPriority(channelsCache)
+            channelsCache.clear()
+            channelsCache.addAll(sorted)
+
+            withContext(Dispatchers.IO) { persistConfigLocked() }
+            emitConfigLocked()
+            commitChannelsLocked()
+
+            val afterChannelCount = channelsCache.size
+            val afterSourceCount = channelsCache.sumOf { it.sources.size }
+            RestoreBuiltinResult(
+                restoredChannels = (afterChannelCount - beforeChannelCount).coerceAtLeast(0),
+                restoredSources = (afterSourceCount - beforeSourceCount).coerceAtLeast(0),
+                totalChannelCount = afterChannelCount
+            )
+        }
+    }
     suspend fun updateSourceHeaders(channelId: String, sourceIndex: Int, userAgent: String, referer: String): Boolean {
         ensureInitialized()
         return mutex.withLock {
@@ -188,7 +315,9 @@ class Repository private constructor(private val appContext: Context) {
                 subscriptions = updated.subscriptions.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
                 favoriteChannelIds = updated.favoriteChannelIds.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
                 lastSyncTimestampMs = updated.lastSyncTimestampMs.coerceAtLeast(0L),
-                epgUrls = updated.epgUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+                epgUrls = updated.epgUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                dismissedChannelKeys = updated.dismissedChannelKeys.map { it.trim() }.filter { it.isNotBlank() }.distinct(),
+                dismissedSourceUrls = updated.dismissedSourceUrls.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             )
             withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
         }
@@ -217,6 +346,7 @@ class Repository private constructor(private val appContext: Context) {
                     val merged = existing.sources.map { it.copy() }.toMutableList().also { appendUniqueSources(it, incoming.sources) }
                     channelsCache[idx] = existing.copy(sources = merged)
                 } else channelsCache.add(incoming.deepCopy())
+                unDismissChannelLocked(incoming)
             }
             commitChannelsLocked()
         }
@@ -249,6 +379,7 @@ class Repository private constructor(private val appContext: Context) {
                         sources = merged
                     )
                 } else channelsCache.add(incoming.deepCopy())
+                unDismissChannelLocked(incoming)
             }
             val sorted = sortChannelsByGroupPriority(channelsCache)
             channelsCache.clear(); channelsCache.addAll(sorted)
@@ -445,9 +576,12 @@ class Repository private constructor(private val appContext: Context) {
                     ch.sources.firstOrNull()?.url?.trim()?.takeIf { it.isNotBlank() }?.let { preferredFirstUrl[key] = it }
                     ch.sources.forEach { s -> if (s.userAgent.isNotBlank() || s.referer.isNotBlank()) savedHeaders["$key|${s.url.trim()}"] = s.userAgent to s.referer }
                 }
-                val updatedSub = aggregatedSub.map { ch ->
+                val updatedSub = aggregatedSub.mapNotNull { ch ->
+                    if (isChannelDismissedLocked(ch)) return@mapNotNull null
                     val key = normalizeChannelMatchKey(ch.name)
-                    val deduped = deduplicateSourcesByUrl(ch.sources.map { s -> savedHeaders["$key|${s.url.trim()}"]?.let { s.copy(userAgent = it.first.ifBlank { s.userAgent }, referer = it.second.ifBlank { s.referer }) } ?: s })
+                    val filteredSources = ch.sources.filterNot { isSourceDismissedLocked(ch.name, it.url) }
+                    if (filteredSources.isEmpty()) return@mapNotNull null
+                    val deduped = deduplicateSourcesByUrl(filteredSources.map { s -> savedHeaders["$key|${s.url.trim()}"]?.let { s.copy(userAgent = it.first.ifBlank { s.userAgent }, referer = it.second.ifBlank { s.referer }) } ?: s })
                     preferredFirstUrl[key]?.let { best -> val i = deduped.indexOfFirst { it.url.trim() == best }; if (i > 0) deduped.add(0, deduped.removeAt(i)) }
                     ch.copy(sources = deduped)
                 }
@@ -650,6 +784,25 @@ class Repository private constructor(private val appContext: Context) {
         val rawCfgSubsNullable = if (loadedCfg != null) loadedCfg.subscriptions as List<String?>? else null
         val hadDeprecatedSubs = rawCfgSubsNullable.orEmpty().any { (it as String?)?.let(::isDeprecatedSubscription) == true }
 
+        // Load config BEFORE merging missing built-in channels so tombstones prevent deleted built-in items from coming back.
+        var configDirty = false
+        configCache = if (loadedCfg != null && configFile.exists()) {
+            val rawLastId = loadedCfg.lastChannelId as String?; val rawFavs = loadedCfg.favoriteChannelIds as List<String?>?; val rawEpg = loadedCfg.epgUrls as List<String?>?
+            val rawDismissedCh = loadedCfg.dismissedChannelKeys as List<String?>?
+            val rawDismissedSrc = loadedCfg.dismissedSourceUrls as List<String?>?
+            val nonBlank = rawCfgSubsNullable.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
+            val cleaned = nonBlank.filterNot(::isDeprecatedSubscription)
+            val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
+            val cleanedFavs = rawFavs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { id -> id.isNotBlank() } }.distinct()
+            val cleanedEpg = rawEpg.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }.distinct()
+            val cleanedDismissedCh = rawDismissedCh.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { k -> k.isNotBlank() } }.distinct()
+            val cleanedDismissedSrc = rawDismissedSrc.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }.distinct()
+            val finalEpg = cleanedEpg.ifEmpty { AppConfig.DEFAULT_EPG_URLS.toList() }
+            val syncTs = loadedCfg.lastSyncTimestampMs.coerceAtLeast(0L)
+            if (rawCfgSubsNullable == null || rawLastId == null || rawFavs == null || rawEpg == null || rawDismissedCh == null || rawDismissedSrc == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawCfgSubsNullable.size || cleanedFavs.size != rawFavs.size || cleanedEpg.isEmpty() || cleanedEpg.size != rawEpg.size || syncTs != loadedCfg.lastSyncTimestampMs) configDirty = true
+            AppConfig(merged.toList(), loadedCfg.autoRefreshMinutes, rawLastId.orEmpty().trim(), cleanedFavs, syncTs, finalEpg, cleanedDismissedCh, cleanedDismissedSrc)
+        } else { configDirty = true; defaultAppConfig() }
+
         var channelsDirty = false
         val loadedChannels = readJsonList<Channel>(channelsFile, CHANNEL_LIST_TYPE) { raw ->
             val rawType = raw.sourceType as SourceType?; val rawId = raw.id as String?; val rawName = raw.name as String?
@@ -680,21 +833,59 @@ class Repository private constructor(private val appContext: Context) {
         if (sorted.map { it.id } != channelsCache.map { it.id }) { channelsCache.clear(); channelsCache.addAll(sorted); channelsDirty = true }
         if (channelsDirty) persistChannelsLocked()
 
-        var configDirty = false
-        configCache = if (loadedCfg != null && configFile.exists()) {
-            val rawLastId = loadedCfg.lastChannelId as String?; val rawFavs = loadedCfg.favoriteChannelIds as List<String?>?; val rawEpg = loadedCfg.epgUrls as List<String?>?
-            val nonBlank = rawCfgSubsNullable.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }
-            val cleaned = nonBlank.filterNot(::isDeprecatedSubscription)
-            val merged = LinkedHashSet(cleaned).apply { addAll(DEFAULT_SUBSCRIPTIONS) }
-            val cleanedFavs = rawFavs.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { id -> id.isNotBlank() } }.distinct()
-            val cleanedEpg = rawEpg.orEmpty().mapNotNull { (it as String?)?.trim()?.takeIf { u -> u.isNotBlank() } }.distinct()
-            val finalEpg = cleanedEpg.ifEmpty { AppConfig.DEFAULT_EPG_URLS.toList() }
-            val syncTs = loadedCfg.lastSyncTimestampMs.coerceAtLeast(0L)
-            if (rawCfgSubsNullable == null || rawLastId == null || rawFavs == null || rawEpg == null || cleaned.size != nonBlank.size || merged.size != cleaned.size || cleaned.size != rawCfgSubsNullable.size || cleanedFavs.size != rawFavs.size || cleanedEpg.isEmpty() || cleanedEpg.size != rawEpg.size || syncTs != loadedCfg.lastSyncTimestampMs) configDirty = true
-            AppConfig(merged.toList(), loadedCfg.autoRefreshMinutes, rawLastId.orEmpty().trim(), cleanedFavs, syncTs, finalEpg)
-        } else { configDirty = true; defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty()) }
+        if (loadedCfg == null || !configFile.exists()) {
+            configCache = defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty())
+            configDirty = true
+        }
         if (configDirty) persistConfigLocked()
         emitChannelsLocked(); emitConfigLocked()
+    }
+
+    private fun channelDismissalKeys(ch: Channel): Set<String> {
+        val keys = LinkedHashSet<String>()
+        if (ch.id.isNotBlank()) keys.add("id:${ch.id.trim()}")
+        val nameKey = normalizeChannelMatchKey(ch.name)
+        if (nameKey.isNotBlank()) {
+            val bucket = if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.WEB }) "web" else "exo"
+            keys.add("$bucket:$nameKey")
+        }
+        return keys
+    }
+
+    private fun sourceDismissalKey(channelName: String, url: String): String {
+        val cleanUrl = cleanStreamUrl(url)
+        if (cleanUrl.isBlank()) return ""
+        return "${normalizeChannelMatchKey(channelName)}|$cleanUrl"
+    }
+
+    private fun isChannelDismissedLocked(ch: Channel): Boolean {
+        val dismissed = configCache.dismissedChannelKeys
+        if (dismissed.isEmpty()) return false
+        return channelDismissalKeys(ch).any { it in dismissed }
+    }
+
+    private fun isSourceDismissedLocked(channelName: String, url: String): Boolean {
+        val dismissed = configCache.dismissedSourceUrls
+        if (dismissed.isEmpty()) return false
+        val key = sourceDismissalKey(channelName, url)
+        return key.isNotBlank() && key in dismissed
+    }
+
+    private suspend fun unDismissChannelLocked(ch: Channel) {
+        val keysToRemove = channelDismissalKeys(ch)
+        val sourceKeysToRemove = ch.sources.mapNotNull { s ->
+            sourceDismissalKey(ch.name, s.url).takeIf { it.isNotBlank() }
+        }.toSet()
+        val newChKeys = configCache.dismissedChannelKeys.filterNot { it in keysToRemove }
+        val newSrcKeys = configCache.dismissedSourceUrls.filterNot { it in sourceKeysToRemove }
+        if (newChKeys.size != configCache.dismissedChannelKeys.size || newSrcKeys.size != configCache.dismissedSourceUrls.size) {
+            configCache = configCache.copy(
+                dismissedChannelKeys = newChKeys,
+                dismissedSourceUrls = newSrcKeys
+            )
+            withContext(Dispatchers.IO) { persistConfigLocked() }
+            emitConfigLocked()
+        }
     }
 
     private fun mergeMissingOfficialWebChannelsLocked(defaults: List<Channel>): Boolean {
@@ -702,12 +893,15 @@ class Repository private constructor(private val appContext: Context) {
         var changed = false; val webIndex = HashMap<String, Int>()
         channelsCache.forEachIndexed { i, ch -> if (ch.sources.isNotEmpty() && ch.sources.all { it.engine == EngineType.WEB }) webIndex[normalizeChannelMatchKey(ch.name)] = i }
         for (incoming in defaults) {
+            if (isChannelDismissedLocked(incoming)) continue
+            val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
+            if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name); val idx = webIndex[key]
-            if (idx == null) { channelsCache.add(incoming.deepCopy()); webIndex[key] = channelsCache.lastIndex; changed = true }
+            if (idx == null) { channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList())); webIndex[key] = channelsCache.lastIndex; changed = true }
             else {
                 val existing = channelsCache[idx]; val merged = existing.sources.map { it.copy() }.toMutableList()
-                var updated = appendUniqueSources(merged, incoming.sources)
-                val preferredUrl = incoming.sources.firstOrNull()?.url?.trim().orEmpty()
+                var updated = appendUniqueSources(merged, visibleSources)
+                val preferredUrl = visibleSources.firstOrNull()?.url?.trim().orEmpty()
                 val curFirst = merged.firstOrNull()?.url?.trim().orEmpty()
                 val shouldPromote = preferredUrl.isNotBlank() && curFirst != preferredUrl && (
                     (preferredUrl.contains("tv.cctv.com/live/") && curFirst.contains("yangshipin.cn")) ||
@@ -748,10 +942,13 @@ class Repository private constructor(private val appContext: Context) {
             }
         }
         for (incoming in defaults) {
+            if (isChannelDismissedLocked(incoming)) continue
+            val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
+            if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name)
             val idx = idIndex[incoming.id] ?: exoNameIndex[key]
             if (idx == null) {
-                channelsCache.add(incoming.deepCopy())
+                channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList()))
                 val newIdx = channelsCache.lastIndex
                 idIndex[incoming.id] = newIdx
                 exoNameIndex[key] = newIdx
@@ -760,7 +957,7 @@ class Repository private constructor(private val appContext: Context) {
                 val existing = channelsCache[idx]
                 if (existing.sources.all { it.engine == EngineType.EXO }) {
                     val merged = existing.sources.map { it.copy() }.toMutableList()
-                    val added = appendUniqueSources(merged, incoming.sources)
+                    val added = appendUniqueSources(merged, visibleSources)
                     val newLogo = existing.logo.ifBlank { incoming.logo }
                     val newTvgId = existing.tvgId.ifBlank { incoming.tvgId }
                     if (added || newLogo != existing.logo || newTvgId != existing.tvgId) {
@@ -783,16 +980,19 @@ class Repository private constructor(private val appContext: Context) {
             }
         }
         for (incoming in defaults) {
+            if (isChannelDismissedLocked(incoming)) continue
+            val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
+            if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name)
             val idx = webIndex[key]
             if (idx == null) {
-                channelsCache.add(incoming.deepCopy())
+                channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList()))
                 webIndex[key] = channelsCache.lastIndex
                 changed = true
             } else {
                 val existing = channelsCache[idx]
                 val merged = existing.sources.map { it.copy() }.toMutableList()
-                if (appendUniqueSources(merged, incoming.sources)) {
+                if (appendUniqueSources(merged, visibleSources)) {
                     channelsCache[idx] = existing.copy(sources = merged)
                     changed = true
                 }
@@ -801,8 +1001,8 @@ class Repository private constructor(private val appContext: Context) {
         return changed
     }
 
-    private fun mergeMissingBuiltinDefaultM3uChannelsLocked(): Boolean {
-        if (channelsCache.none { it.sourceType == SourceType.SUBSCRIPTION }) return false
+    private fun mergeMissingBuiltinDefaultM3uChannelsLocked(allowEmptySubscriptionBase: Boolean = false): Boolean {
+        if (!allowEmptySubscriptionBase && channelsCache.none { it.sourceType == SourceType.SUBSCRIPTION } && configCache.dismissedChannelKeys.isEmpty()) return false
         val builtinGroups = runCatching {
             parseM3u(appContext.assets.open(DEFAULT_M3U_ASSET).bufferedReader(Charsets.UTF_8).use { it.readText() }, SourceType.SUBSCRIPTION)
                 .filter { it.group == GROUP_HK_TW || it.group == GROUP_TAIWAN || it.group == GROUP_INTERNATIONAL || it.group == GROUP_LOCAL || it.group == GROUP_NEWS || it.group == GROUP_KIDS }
@@ -816,16 +1016,19 @@ class Repository private constructor(private val appContext: Context) {
             }
         }
         for (incoming in builtinGroups) {
+            if (isChannelDismissedLocked(incoming)) continue
+            val visibleSources = incoming.sources.filterNot { isSourceDismissedLocked(incoming.name, it.url) }
+            if (visibleSources.isEmpty()) continue
             val key = normalizeChannelMatchKey(incoming.name)
             val idx = nameIndex[key]
             if (idx == null) {
-                channelsCache.add(incoming.deepCopy())
+                channelsCache.add(incoming.deepCopy().copy(sources = visibleSources.map { it.copy() }.toMutableList()))
                 nameIndex[key] = channelsCache.lastIndex
                 changed = true
             } else {
                 val existing = channelsCache[idx]
                 val merged = existing.sources.map { it.copy() }.toMutableList()
-                if (appendUniqueSources(merged, incoming.sources)) {
+                if (appendUniqueSources(merged, visibleSources)) {
                     channelsCache[idx] = existing.copy(sources = merged, tvgId = existing.tvgId.ifBlank { incoming.tvgId })
                     changed = true
                 }
@@ -918,9 +1121,15 @@ class Repository private constructor(private val appContext: Context) {
         return added
     }
 
-    private fun defaultAppConfig(lastChannelId: String = "") = AppConfig(DEFAULT_SUBSCRIPTIONS.toList(), DEFAULT_AUTO_REFRESH_MINUTES, lastChannelId, emptyList(), 0L, AppConfig.DEFAULT_EPG_URLS.toList())
+    private fun defaultAppConfig(lastChannelId: String = "") = AppConfig(DEFAULT_SUBSCRIPTIONS.toList(), DEFAULT_AUTO_REFRESH_MINUTES, lastChannelId, emptyList(), 0L, AppConfig.DEFAULT_EPG_URLS.toList(), emptyList(), emptyList())
     private fun snapshotChannelsLocked(): List<Channel> = channelsCache.map { it.deepCopy() }
-    private fun snapshotConfigLocked(): AppConfig = configCache.copy(subscriptions = configCache.subscriptions.toList(), favoriteChannelIds = configCache.favoriteChannelIds.toList(), epgUrls = configCache.epgUrls.toList())
+    private fun snapshotConfigLocked(): AppConfig = configCache.copy(
+        subscriptions = configCache.subscriptions.toList(),
+        favoriteChannelIds = configCache.favoriteChannelIds.toList(),
+        epgUrls = configCache.epgUrls.toList(),
+        dismissedChannelKeys = configCache.dismissedChannelKeys.toList(),
+        dismissedSourceUrls = configCache.dismissedSourceUrls.toList()
+    )
     private fun emitChannelsLocked() { _channels.value = snapshotChannelsLocked() }
     private fun emitScriptsLocked() { _scripts.value = scriptsCache.map { it.copy() } }
     private fun emitConfigLocked() { _config.value = snapshotConfigLocked() }
@@ -957,7 +1166,7 @@ class Repository private constructor(private val appContext: Context) {
 
         const val GROUP_HK_TW = "港台频道"; const val GROUP_TAIWAN = "台湾频道"; const val OFFICIAL_WEB_GROUP = "官方网页"
         const val GROUP_CUSTOM = "自定义源"; const val GROUP_LOCAL = "地方频道"; const val GROUP_INTERNATIONAL = "国际频道"
-        const val GROUP_NEWS = "新闻频道"; const val GROUP_KIDS = "儿童频道"
+        const val GROUP_NEWS = "新闻频道"; const val GROUP_KIDS = "儿童频道"; const val GROUP_YOUTUBE = "YouTube 直播"
         private val DEAD_NEWS_KIDS_URLS = setOf(
             "live-hls-web-aje.getaj.net/AJE/index.m3u8",
             "euronews.alteox.app/hls/en_stream.m3u8",
@@ -1152,7 +1361,9 @@ class Repository private constructor(private val appContext: Context) {
         }
 
         fun inferEngineType(rawUrl: String): EngineType {
-            val lower = cleanStreamUrl(rawUrl).lowercase()
+            val cleaned = cleanStreamUrl(rawUrl)
+            if (com.example.player.YouTubeStreamResolver.isYouTubeUrl(cleaned)) return EngineType.WEB
+            val lower = cleaned.lowercase()
             return if (
                 lower.startsWith("rtmp://") || lower.startsWith("rtmps://") ||
                 lower.startsWith("rtsp://") || lower.startsWith("rtp://") ||
@@ -1177,11 +1388,15 @@ class Repository private constructor(private val appContext: Context) {
         fun previewMixedPlaylist(rawContent: String, defaultGroup: String = GROUP_CUSTOM): ImportPreview {
             val trimmed = rawContent.removePrefix("\uFEFF").trim()
             if (trimmed.isEmpty()) return ImportPreview("未识别", 0, 0, emptyList())
+            val ytCount = com.example.player.YouTubeStreamResolver.extractAllYouTubeUrls(trimmed).size
             val formatLabel = when {
                 trimmed.startsWith("[") || trimmed.startsWith("{") -> "JSON"
-                trimmed.contains("#EXTM3U", true) || trimmed.contains("#EXTINF:", true) -> "M3U / M3U8"
-                trimmed.contains(",#genre#", true) -> "TXT 分组源"
+                trimmed.contains("#EXTM3U", true) || trimmed.contains("#EXTINF:", true) ->
+                    if (ytCount > 0) "M3U（含 YouTube）" else "M3U / M3U8"
+                trimmed.contains(",#genre#", true) ->
+                    if (ytCount > 0) "TXT 分组源（含 YouTube）" else "TXT 分组源"
                 TVAUTO_PAIR_REGEX.containsMatchIn(trimmed) -> "TVAuto / 骆驼源"
+                ytCount > 0 -> "YouTube 直播源"
                 else -> "TXT 列表"
             }
             val parsed = parseMixedPlaylist(trimmed, defaultGroup)
@@ -1312,6 +1527,17 @@ class Repository private constructor(private val appContext: Context) {
                                 ?: -1
                             if (commaIdx > 0 && commaIdx < line.lastIndex) {
                                 addEntry(line.substring(0, commaIdx), currentTxtGroup, line.substring(commaIdx + 1))
+                            } else {
+                                val ytUrls = com.example.player.YouTubeStreamResolver.extractAllYouTubeUrls(line)
+                                ytUrls.forEach { ytUrl ->
+                                    val ytGroup = if (currentTxtGroup == fallbackGroup && fallbackGroup == GROUP_CUSTOM) {
+                                        GROUP_YOUTUBE
+                                    } else {
+                                        currentTxtGroup
+                                    }
+                                    val ytTitle = com.example.player.YouTubeStreamResolver.deriveFallbackTitle(ytUrl)
+                                    addEntry(ytTitle, ytGroup, ytUrl)
+                                }
                             }
                         }
                     }

@@ -15,6 +15,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Rational
@@ -29,10 +30,12 @@ import android.view.WindowManager
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -46,9 +49,24 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.example.data.Repository
 import com.example.databinding.ActivityMainBinding
+import com.example.dvr.ActiveRecordingSnapshot
+import com.example.dvr.DvrQualityPolicy
+import com.example.dvr.DvrRecordFormat
+import com.example.dvr.DvrRecordingAdapter
+import com.example.dvr.DvrRecordingFilter
+import com.example.dvr.DvrReconnectPolicy
+import com.example.dvr.DvrSettings
+import com.example.dvr.DvrStorageManager
+import com.example.dvr.RecordingItem
+import com.example.dvr.RecordingStatus
+import com.example.dvr.StreamRecorder
+import com.example.dvr.StreamRecorderMath
 import com.example.model.Channel
 import com.example.model.EngineType
+import com.example.model.SourceType
+import com.example.model.StreamSource
 import com.example.player.DualEngineManager
+import com.example.player.YouTubeStreamResolver
 import com.example.server.LocalWebServer
 import com.example.ui.ChannelAdapter
 import com.example.ui.ChannelDisplayItem
@@ -87,6 +105,7 @@ class MainActivity : AppCompatActivity() {
     private var groupEntries: List<GroupEntry> = emptyList()
     private var currentChannelIndex = 0
     private var previewChannelIndex = 0
+    private var previousChannelId: String? = null
     private var isSwitchPending = false
     private var hasRestoredInitialChannel = false
     private var lastEntrySyncAttemptMs = 0L
@@ -98,9 +117,42 @@ class MainActivity : AppCompatActivity() {
     private var currentWebRenderLabel = "网页：硬件层"
     private var curtainGeneration = 0L
     private val previewUpdateRunnable = Runnable { refreshImportPreview() }
+    private val youtubeMetaResolver by lazy { YouTubeStreamResolver() }
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handlePickedLocalFile(uri)
+    }
+
+    private lateinit var dvrStorageManager: DvrStorageManager
+    private lateinit var streamRecorder: StreamRecorder
+    private lateinit var dvrRecordingAdapter: DvrRecordingAdapter
+    private var isRecordingPlaybackActive = false
+    private var lastLiveChannelIdBeforePlayback: String? = null
+    private var isDvrClosing = false
+    private var lastActiveRecSnapshot: ActiveRecordingSnapshot? = null
+    private var activeDvrFilter: DvrRecordingFilter = DvrRecordingFilter.ALL
+    private var latestRecordingsList: List<RecordingItem> = emptyList()
+    private var latestRemuxProgress: Map<String, Int> = emptyMap()
+    private var pendingExportMp4RecordingId: String? = null
+
+    private val openDvrTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val label = extractSafFolderLabel(uri)
+            val saved = dvrStorageManager.saveSafTreeLocation(uri, label)
+            refreshDvrStorageUi()
+            showToast(if (saved) "已选择外接存储：$label" else "外接目录授权失败")
+        }
+    }
+
+    private val createMp4DocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("video/mp4")
+    ) { uri ->
+        val recId = pendingExportMp4RecordingId
+        pendingExportMp4RecordingId = null
+        if (uri != null && !recId.isNullOrBlank() && ::streamRecorder.isInitialized) {
+            showToast("正在无损封装并导出 MP4…")
+            streamRecorder.exportRecordingToSafUri(recId, uri)
+        }
     }
 
     private val numericBuffer = StringBuilder()
@@ -111,6 +163,9 @@ class MainActivity : AppCompatActivity() {
     private var touchDownY = 0f
     private var touchMoved = false
     private var touchStartedInHud = false
+    private var drawerSwipeTracking = false
+    private var drawerTouchDownX = 0f
+    private var drawerTouchDownY = 0f
     private var longPressTriggered = false
     private var currentSearchQuery = ""
     private var isDrawerClosing = false
@@ -390,6 +445,8 @@ class MainActivity : AppCompatActivity() {
             }
             val safeSrcIdx = if (ch != null && ch.sources.isNotEmpty()) srcIdx.coerceIn(0, ch.sources.lastIndex) else 0
             val activeSource = ch?.sources?.getOrNull(safeSrcIdx)
+            val prevIdx = resolvePreviousChannelIndex(ch?.id)
+            val prevCh = prevIdx?.let { allChannels.getOrNull(it) }
             return LocalWebServer.PlayerStatusSnapshot(
                 channelId = ch?.id.orEmpty(),
                 channelName = ch?.name.orEmpty(),
@@ -416,6 +473,16 @@ class MainActivity : AppCompatActivity() {
                 sleepTimerRemainingMinutes = sleepRemainMin,
                 currentProgram = curProg?.title.orEmpty(),
                 nextProgram = nextProg?.title.orEmpty(),
+                previousChannelId = prevCh?.id.orEmpty(),
+                previousChannelName = prevCh?.name.orEmpty(),
+                previousChannelNumber = if (prevIdx != null) prevIdx + 1 else 0,
+                isRecording = lastActiveRecSnapshot != null,
+                recordingChannelId = lastActiveRecSnapshot?.channelId.orEmpty(),
+                recordingChannelName = lastActiveRecSnapshot?.channelName.orEmpty(),
+                recordingDurationSec = lastActiveRecSnapshot?.durationSec ?: 0L,
+                recordingBytes = lastActiveRecSnapshot?.bytesWritten ?: 0L,
+                recordingReconnectCount = lastActiveRecSnapshot?.reconnectCount ?: 0,
+                recordingFormat = if (::dvrStorageManager.isInitialized) dvrStorageManager.getSettings().format.shortBadge else "TS",
                 sources = sources
             )
         }
@@ -427,15 +494,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onRemoteToggleMute() {
-            isMuted = !isMuted
-            dualEngine.exoController.setMuted(isMuted)
-            dualEngine.webController.setMuted(isMuted)
-            updateMuteIconUi()
-            if (isManageDialogVisible()) {
-                updateManagePlaybackUi()
-                syncManageSliders()
-            }
-            showToast(if (isMuted) "已静音" else "已恢复声音")
+            toggleMutePlayback()
         }
 
         override fun onRemoteSetVolume(percent: Int) {
@@ -514,13 +573,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         override fun onRemoteCast(channel: Channel, savedToFavorites: Boolean) {
+            val prevId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id
+            if (prevId != null && prevId != channel.id && allChannels.any { it.id == prevId }) {
+                previousChannelId = prevId
+            }
             closeQrZoomImmediate()
             if (isManageDialogVisible()) closeManageDialog(stopServer = false)
             if (isDrawerVisible()) closeDrawerImmediate()
             if (isSourcePickerVisible()) closeSourcePickerImmediate()
             if (isNativeImportVisible()) closeNativeImportDialog()
+            if (isDvrOverlayVisible()) closeDvrLibraryImmediate()
+            isRecordingPlaybackActive = false
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             dualEngine.playChannel(channel, 0)
+            updateRecBadgeUi()
             updateMobilePlayPauseIcon(false)
             if (isMuted) {
                 dualEngine.exoController.setMuted(true)
@@ -531,6 +597,154 @@ class MainActivity : AppCompatActivity() {
                 if (savedToFavorites) "已投屏并收藏：${channel.name}"
                 else "正在全屏播放投屏：${channel.name}"
             )
+        }
+
+        override fun onRemoteLastChannel() = switchToPreviousChannel()
+
+        override fun onRemoteFavoriteCurrent() = toggleFavoriteCurrentChannel()
+
+        override fun onRemoteAdjustVolume(deltaStep: Int) = adjustVolumeByStep(deltaStep)
+
+        override fun onRemoteJumpNumber(channelNumber: Int) = jumpToChannelNumber(channelNumber)
+
+        override fun onRemoteToggleDrawer() {
+            if (isDrawerVisible()) {
+                closeDrawer()
+            } else {
+                closeQrZoomImmediate()
+                if (isManageDialogVisible()) closeManageDialog(stopServer = false)
+                if (isSourcePickerVisible()) closeSourcePickerImmediate()
+                openDrawerAtCurrentChannel()
+            }
+        }
+
+        override fun onRemoteOpenSources() {
+            if (isSourcePickerVisible()) {
+                closeSourcePickerDialog()
+            } else {
+                closeQrZoomImmediate()
+                if (isManageDialogVisible()) closeManageDialog(stopServer = false)
+                if (isDrawerVisible()) closeDrawerImmediate()
+                openSourcePickerDialog()
+            }
+        }
+
+        override fun onRemoteToggleManage() {
+            if (isManageDialogVisible()) {
+                closeManageDialog(stopServer = false)
+            } else {
+                if (isDrawerVisible()) closeDrawerImmediate()
+                if (isSourcePickerVisible()) closeSourcePickerImmediate()
+                openManageDialog()
+            }
+        }
+
+        override fun onRemoteKey(keyName: String) {
+            if ((keyName == "BACK" || keyName == "MENU") && isManageDialogVisible()) {
+                closeManageDialog(stopServer = false)
+                return
+            }
+            val keyCode = when (keyName) {
+                "DPAD_UP" -> KeyEvent.KEYCODE_DPAD_UP
+                "DPAD_DOWN" -> KeyEvent.KEYCODE_DPAD_DOWN
+                "DPAD_LEFT" -> KeyEvent.KEYCODE_DPAD_LEFT
+                "DPAD_RIGHT" -> KeyEvent.KEYCODE_DPAD_RIGHT
+                "OK" -> KeyEvent.KEYCODE_DPAD_CENTER
+                "BACK" -> KeyEvent.KEYCODE_BACK
+                "MENU" -> KeyEvent.KEYCODE_MENU
+                else -> return
+            }
+            injectRemoteKeyEvent(keyCode)
+        }
+
+        override fun onRemoteToggleRecord() {
+            toggleRecordCurrentChannel()
+        }
+
+        override fun onRemoteStartRecord(channelId: String, durationMinutes: Int): Boolean {
+            if (!::streamRecorder.isInitialized) return false
+            val targetCh = if (channelId.isNotBlank()) {
+                allChannels.firstOrNull { it.id == channelId }
+            } else {
+                dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            } ?: return false
+            val endMs = if (durationMinutes > 0) System.currentTimeMillis() + durationMinutes * 60_000L else 0L
+            return startRecordingChannel(targetCh, plannedEndAtMs = endMs)
+        }
+
+        override fun onRemoteStopRecord(): Boolean {
+            if (!::streamRecorder.isInitialized || !streamRecorder.isRecording()) return false
+            streamRecorder.stopRecording()
+            return true
+        }
+
+        override fun onRemoteDeleteRecording(recordingId: String): Boolean {
+            if (!::streamRecorder.isInitialized) return false
+            return streamRecorder.deleteRecording(recordingId)
+        }
+
+        override fun onRemoteExportRecordingMp4(recordingId: String, replaceOriginal: Boolean): Boolean {
+            if (!::streamRecorder.isInitialized || streamRecorder.isRemuxing(recordingId)) return false
+            streamRecorder.exportRecordingToMp4(recordingId, replaceOriginal)
+            return true
+        }
+
+        override fun getDvrSettingsSnapshot(): Map<String, Any> {
+            if (!::dvrStorageManager.isInitialized) return emptyMap()
+            val s = dvrStorageManager.getSettings()
+            return mapOf(
+                "format" to s.format.name,
+                "formatDisplayName" to s.format.displayName,
+                "formatShortBadge" to s.format.shortBadge,
+                "keepOriginalAfterRemux" to s.keepOriginalAfterRemux,
+                "qualityPolicy" to s.qualityPolicy.name,
+                "reconnectPolicy" to s.reconnectPolicy.name,
+                "defaultDurationMinutes" to s.defaultDurationMinutes,
+                "minFreeSpaceMb" to s.minFreeSpaceMb
+            )
+        }
+
+        override fun onRemoteUpdateDvrSettings(
+            format: String?,
+            keepOriginal: Boolean?,
+            qualityPolicy: String?,
+            reconnectPolicy: String?,
+            minFreeSpaceMb: Int?
+        ): Boolean {
+            if (!::dvrStorageManager.isInitialized) return false
+            val cur = dvrStorageManager.getSettings()
+            val next = cur.copy(
+                format = format?.let { runCatching { DvrRecordFormat.valueOf(it.uppercase(Locale.US)) }.getOrNull() } ?: cur.format,
+                keepOriginalAfterRemux = keepOriginal ?: cur.keepOriginalAfterRemux,
+                qualityPolicy = qualityPolicy?.let { runCatching { DvrQualityPolicy.valueOf(it.uppercase(Locale.US)) }.getOrNull() } ?: cur.qualityPolicy,
+                reconnectPolicy = reconnectPolicy?.let { runCatching { DvrReconnectPolicy.valueOf(it.uppercase(Locale.US)) }.getOrNull() } ?: cur.reconnectPolicy,
+                minFreeSpaceMb = minFreeSpaceMb?.coerceIn(50, 4096) ?: cur.minFreeSpaceMb
+            )
+            dvrStorageManager.saveSettings(next)
+            mainHandler.post { if (!isFinishing && !isDestroyed) refreshDvrStorageUi() }
+            return true
+        }
+
+        override fun getRecordingsSnapshot(): List<Map<String, Any>> {
+            if (!::streamRecorder.isInitialized) return emptyList()
+            return streamRecorder.recordings.value.map { item ->
+                mapOf(
+                    "id" to item.id,
+                    "channelId" to item.channelId,
+                    "channelName" to item.channelName,
+                    "programTitle" to item.programTitle,
+                    "status" to item.status.name,
+                    "recordedFormat" to item.resolvedExtension(),
+                    "canExportToMp4" to item.canExportToMp4(),
+                    "hasExportedMp4" to item.hasExportedMp4(),
+                    "startedAtMs" to item.startedAtMs,
+                    "durationSec" to item.durationSec,
+                    "bytesWritten" to item.bytesWritten,
+                    "reconnectCount" to item.reconnectCount,
+                    "segmentsStitched" to item.segmentsStitched,
+                    "storageLabel" to item.storageLabel
+                )
+            }
         }
     }
 
@@ -549,6 +763,14 @@ class MainActivity : AppCompatActivity() {
         loadRecentChannelIds()
         repository = Repository.getInstance(applicationContext)
         dualEngine = DualEngineManager(applicationContext, binding.playerView, binding.webView, repository, dualEngineListener)
+        dvrStorageManager = DvrStorageManager(applicationContext)
+        streamRecorder = StreamRecorder(
+            context = applicationContext,
+            storageManager = dvrStorageManager,
+            httpClient = dualEngine.exoController.getSharedOkHttpClient(),
+            youtubeResolver = youtubeMetaResolver,
+            onEvent = { msg -> mainHandler.post { if (!isFinishing && !isDestroyed) showToast(msg) } }
+        )
         currentDecoderLabel = dualEngine.getDecoderModeLabel()
         currentWebRenderLabel = dualEngine.getShortWebRenderModeLabel()
         updateManagePlaybackUi()
@@ -556,8 +778,10 @@ class MainActivity : AppCompatActivity() {
         setupQuickBarButtons()
         setupManageDialogButtons()
         setupNativeImportDialogButtons()
+        setupDvrUi()
         setupBackGestureHandler()
         observeChannels()
+        observeDvrState()
     }
 
     override fun onStart() {
@@ -605,6 +829,7 @@ class MainActivity : AppCompatActivity() {
         dualEngine.refreshWebLayout()
         updateDrawerResponsiveLayout()
         applyDrawerViewMode(scrollToActive = false)
+        applyAdaptiveOverlaySizing()
         ViewCompat.requestApplyInsets(binding.overlaySafeAreaContainer)
     }
 
@@ -613,6 +838,7 @@ class MainActivity : AppCompatActivity() {
         sleepTimerEndElapsedMs = 0L
         mainHandler.removeCallbacksAndMessages(null)
         stopLocalWebServer()
+        if (::streamRecorder.isInitialized) streamRecorder.release()
         dualEngine.release()
         super.onDestroy()
     }
@@ -648,6 +874,21 @@ class MainActivity : AppCompatActivity() {
                     if (isDown && event.repeatCount == 0) closeQrZoomDialog()
                     true
                 }
+                else -> true
+            }
+        }
+        if (isDvrOverlayVisible()) {
+            return when (code) {
+                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_MENU -> {
+                    if (isDown && event.repeatCount == 0) closeDvrLibraryDialog()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER -> super.dispatchKeyEvent(event)
                 else -> true
             }
         }
@@ -691,6 +932,22 @@ class MainActivity : AppCompatActivity() {
             }
             return super.dispatchKeyEvent(event)
         }
+        if (numericBuffer.isNotEmpty() && binding.numericJumpCard.visibility == View.VISIBLE) {
+            when (code) {
+                KeyEvent.KEYCODE_DEL -> {
+                    if (isDown) backspaceNumericBuffer()
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (isDown && event.repeatCount == 0) commitNumericBufferImmediate()
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (isDown && event.repeatCount == 0) cancelNumericBuffer()
+                    return true
+                }
+            }
+        }
         when (code) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP -> {
                 if (isDown) stepChannelDebounced(-1)
@@ -700,11 +957,23 @@ class MainActivity : AppCompatActivity() {
                 if (isDown) stepChannelDebounced(1)
                 return true
             }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                if (isDown) stepChannelImmediate(-1)
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                if (isDown) stepChannelImmediate(1)
+                return true
+            }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 if (isDown && event.repeatCount == 0) openDrawerAtCurrentChannel()
                 return true
             }
-            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+            KeyEvent.KEYCODE_GUIDE, KeyEvent.KEYCODE_TV -> {
+                if (isDown && event.repeatCount == 0) openDrawerAtCurrentChannel()
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PROG_GREEN -> {
                 if (isDown && event.repeatCount == 0) switchToNextSource()
                 return true
             }
@@ -718,12 +987,56 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
-            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO -> {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                if (isDown && event.repeatCount == 0) toggleMobilePlayPause()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                if (isDown && event.repeatCount == 0 && dualEngine.isUserPaused()) toggleMobilePlayPause()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (isDown && event.repeatCount == 0 && !dualEngine.isUserPaused()) toggleMobilePlayPause()
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_STOP -> {
+                if (isDown && event.repeatCount == 0 && !dualEngine.isUserPaused()) toggleMobilePlayPause()
+                return true
+            }
+            KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE -> {
+                if (isDown && event.repeatCount == 0) toggleMutePlayback()
+                return true
+            }
+            KeyEvent.KEYCODE_LAST_CHANNEL, KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_CAPTIONS -> {
+                if (isDown && event.repeatCount == 0) switchToPreviousChannel()
+                return true
+            }
+            KeyEvent.KEYCODE_BOOKMARK, KeyEvent.KEYCODE_PROG_YELLOW -> {
+                if (isDown && event.repeatCount == 0) toggleFavoriteCurrentChannel()
+                return true
+            }
+            KeyEvent.KEYCODE_PROG_RED -> {
+                if (isDown && event.repeatCount == 0) {
+                    dualEngine.getCurrentChannel()?.let { ch ->
+                        dualEngine.playChannel(ch, dualEngine.getCurrentSourceIndex())
+                        showToast("正在重载 ${ch.name}")
+                    }
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_MEDIA_RECORD -> {
+                if (isDown && event.repeatCount == 0) toggleRecordCurrentChannel(resetOsdAfter = true)
+                return true
+            }
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_SETTINGS, KeyEvent.KEYCODE_INFO, KeyEvent.KEYCODE_PROG_BLUE -> {
                 if (isDown && event.repeatCount == 0) openManageDialog()
                 return true
             }
             KeyEvent.KEYCODE_BACK -> {
-                if (isDown && event.repeatCount == 0) handleDoubleBackExit()
+                if (isDown && event.repeatCount == 0) {
+                    if (isRecordingPlaybackActive) exitRecordingPlaybackToLive()
+                    else handleDoubleBackExit()
+                }
                 return true
             }
             in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
@@ -739,7 +1052,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isCurrentlyInPip() || isNativeImportVisible() || isQrZoomVisible() || isManageDialogVisible() || isSourcePickerVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
+        if (isCurrentlyInPip() || isNativeImportVisible() || isQrZoomVisible() || isDvrOverlayVisible() || isManageDialogVisible() || isSourcePickerVisible() || dualEngine.webController.isRawMode) return super.dispatchTouchEvent(ev)
         if (isScreenLocked) {
             if (binding.btnMobileUnlock.visibility == View.VISIBLE) {
                 val unlockRect = Rect()
@@ -754,12 +1067,41 @@ class MainActivity : AppCompatActivity() {
             return true
         }
         if (isDrawerVisible()) {
-            if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
-                val rect = Rect()
-                binding.drawerPanel.getGlobalVisibleRect(rect)
-                if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
-                    closeDrawer()
-                    return true
+            val rect = Rect()
+            binding.drawerPanel.getGlobalVisibleRect(rect)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!rect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                        drawerSwipeTracking = false
+                        closeDrawer()
+                        return true
+                    }
+                    val searchRect = Rect()
+                    val insideSearch = binding.etChannelSearch.getGlobalVisibleRect(searchRect) &&
+                        searchRect.contains(ev.rawX.toInt(), ev.rawY.toInt())
+                    drawerSwipeTracking = !isTvDevice() && !insideSearch
+                    drawerTouchDownX = ev.rawX
+                    drawerTouchDownY = ev.rawY
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    drawerSwipeTracking = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (drawerSwipeTracking &&
+                        MobileGestureMath.shouldCloseDrawerOnSwipe(
+                            ev.rawX - drawerTouchDownX,
+                            ev.rawY - drawerTouchDownY,
+                            dpToPx(64f)
+                        )
+                    ) {
+                        drawerSwipeTracking = false
+                        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                        closeDrawer()
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    drawerSwipeTracking = false
                 }
             }
             return super.dispatchTouchEvent(ev)
@@ -812,7 +1154,11 @@ class MainActivity : AppCompatActivity() {
                     mainHandler.removeCallbacks(longPressRunnable)
                 }
                 if (!isTvDevice() && !verticalDragLocked && abs(dy) > touchSlop * 1.4f && abs(dy) > abs(dx) * 1.15f) {
-                    val zone = MobileGestureMath.classifyVerticalZone(touchDownX, resources.displayMetrics.widthPixels)
+                    val zone = MobileGestureMath.classifyVerticalZone(
+                        touchDownX,
+                        windowWidthPx(),
+                        isTablet = isTabletDevice()
+                    )
                     if (zone == MobileGestureMath.VerticalDragMode.BRIGHTNESS ||
                         zone == MobileGestureMath.VerticalDragMode.VOLUME
                     ) {
@@ -827,7 +1173,7 @@ class MainActivity : AppCompatActivity() {
                             val next = MobileGestureMath.computeAdjustedBrightness(
                                 dragStartBrightness,
                                 dy,
-                                resources.displayMetrics.heightPixels
+                                windowHeightPx()
                             )
                             applyWindowBrightness(next)
                             val pct = (next * 100f).toInt().coerceIn(2, 100)
@@ -839,7 +1185,7 @@ class MainActivity : AppCompatActivity() {
                             val nextVol = MobileGestureMath.computeAdjustedVolume(
                                 dragStartVolumeNorm,
                                 dy,
-                                resources.displayMetrics.heightPixels,
+                                windowHeightPx(),
                                 maxVol
                             )
                             if (nextVol != lastAppliedVolumeStep) {
@@ -892,13 +1238,13 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 if (!touchMoved) {
-                    val width = resources.displayMetrics.widthPixels
-                    val tapZone = MobileGestureMath.classifyTapZone(touchDownX, width)
+                    val width = windowWidthPx()
+                    val tapZone = MobileGestureMath.classifyTapZone(touchDownX, width, isTablet = isTabletDevice())
                     if (!isTvDevice() && tapZone == MobileGestureMath.TapZone.LEFT_DRAWER) {
                         lastFullscreenTapMs = 0L
                         mainHandler.removeCallbacks(pendingSingleTapRunnable)
                         performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
-                        openDrawerAtCurrentChannel(preferAllGroup = true)
+                        openDrawerAtCurrentChannel()
                         return true
                     }
                     val now = System.currentTimeMillis()
@@ -946,6 +1292,9 @@ class MainActivity : AppCompatActivity() {
         if (binding.mobileRightDock.visibility == View.VISIBLE &&
             binding.mobileRightDock.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
         ) return true
+        if (binding.recStatusBadge.visibility == View.VISIBLE &&
+            binding.recStatusBadge.getGlobalVisibleRect(rect) && rect.contains(rawX, rawY)
+        ) return true
         return false
     }
 
@@ -967,12 +1316,7 @@ class MainActivity : AppCompatActivity() {
             onItemLongClick = { item ->
                 val prevPos = channelAdapter.indexOfChannelId(item.channel.id).coerceAtLeast(0)
                 performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
-                lifecycleScope.launch {
-                    val isFav = repository.toggleFavoriteChannel(item.channel.id)
-                    showToast(if (isFav) "已加入 $GROUP_FAVORITES" else "已取消收藏")
-                    updateOsdFavoriteIcon()
-                    refreshDrawerState(preserveChannelPos = prevPos)
-                }
+                showChannelActionDialog(item, prevPos)
             },
             epgPreviewProvider = { ch ->
                 val (cur, _) = repository.getCurrentAndNextProgram(ch)
@@ -985,13 +1329,19 @@ class MainActivity : AppCompatActivity() {
                 } else null
             }
         )
-        sourcePickerAdapter = SourcePickerAdapter { selectedIndex ->
-            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
-            closeSourcePickerDialog()
-            if (selectedIndex != dualEngine.getCurrentSourceIndex()) {
-                dualEngine.switchSource(selectedIndex)
+        sourcePickerAdapter = SourcePickerAdapter(
+            onSourceSelected = { selectedIndex ->
+                performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+                closeSourcePickerDialog()
+                if (selectedIndex != dualEngine.getCurrentSourceIndex()) {
+                    dualEngine.switchSource(selectedIndex)
+                }
+            },
+            onSourceDeleted = { deleteIndex ->
+                performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
+                confirmAndDeleteCurrentChannelSource(deleteIndex)
             }
-        }
+        )
         binding.rvGroups.apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = groupAdapter
@@ -1108,11 +1458,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnOsdMute.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
-            isMuted = !isMuted
-            dualEngine.exoController.setMuted(isMuted)
-            dualEngine.webController.setMuted(isMuted)
-            updateMuteIconUi()
-            showToast(if (isMuted) "已静音" else "已恢复声音")
+            toggleMutePlayback()
             resetOsdTimeout()
         }
         binding.btnOsdSources.setOnClickListener {
@@ -1131,23 +1477,19 @@ class MainActivity : AppCompatActivity() {
             openSourcePickerDialog()
         }
         binding.btnOsdFavorite.setOnClickListener {
-            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return@setOnClickListener
-            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
-            lifecycleScope.launch {
-                val isFav = repository.toggleFavoriteChannel(ch.id)
-                updateOsdFavoriteIcon(isFav)
-                binding.btnOsdFavorite.animate().cancel()
-                binding.btnOsdFavorite.scaleX = 0.78f
-                binding.btnOsdFavorite.scaleY = 0.78f
-                binding.btnOsdFavorite.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(240L)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f))
-                    .start()
-                showToast(if (isFav) "已收藏 ${ch.name}" else "已取消收藏 ${ch.name}")
-                resetOsdTimeout()
+            toggleFavoriteCurrentChannel(resetOsdAfter = true)
+        }
+        binding.btnOsdRecord.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            toggleRecordCurrentChannel(resetOsdAfter = true)
+        }
+        binding.btnOsdRecord.setOnLongClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            if (ch != null) {
+                performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
+                showStartRecordingOptionsDialog(ch)
             }
+            true
         }
         binding.btnMobilePlayPause.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
@@ -1169,6 +1511,22 @@ class MainActivity : AppCompatActivity() {
         binding.btnMobileLock.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
             setScreenLocked(true)
+        }
+        binding.btnMobileRecord.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            toggleRecordCurrentChannel(resetOsdAfter = true)
+        }
+        binding.btnMobileRecord.setOnLongClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            if (ch != null) {
+                performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
+                showStartRecordingOptionsDialog(ch)
+            }
+            true
+        }
+        binding.recStatusBadge.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            handleRecBadgeClick()
         }
         binding.btnMobileUnlock.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -1221,6 +1579,24 @@ class MainActivity : AppCompatActivity() {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             closeManageDialog()
             enterPictureInPictureSafe()
+        }
+        binding.btnManageRecord.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            toggleRecordCurrentChannel()
+            updateManageDvrUi()
+        }
+        binding.btnManageRecord.setOnLongClickListener {
+            val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+            if (ch != null) {
+                performAppleHaptic(HapticFeedbackConstants.LONG_PRESS)
+                showStartRecordingOptionsDialog(ch)
+            }
+            true
+        }
+        binding.btnManageDvrLibrary.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            closeManageDialog(stopServer = false)
+            openDvrLibraryDialog()
         }
         binding.sbManageVolume.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
@@ -1313,17 +1689,172 @@ class MainActivity : AppCompatActivity() {
             closeManageDialog()
             openNativeImportDialog()
         }
-        binding.btnResetDefaults.setOnClickListener {
-            lifecycleScope.launch(Dispatchers.IO) {
-                repository.resetToDefaults()
-                mainHandler.post {
-                    updateManageTelemetryUi()
-                    binding.tvManageHint.text = "已恢复默认内置源"
-                    showToast("已恢复默认源")
+        binding.btnRestoreBuiltinSources.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            binding.tvManageHint.text = "正在恢复并同步内置源..."
+            binding.btnRestoreBuiltinSources.isEnabled = false
+            lifecycleScope.launch {
+                val restored = withContext(Dispatchers.IO) { repository.restoreBuiltinSources() }
+                val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+                allChannels = updated
+                groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
+                val syncRes = withContext(Dispatchers.IO) { repository.syncSubscriptions() }
+                val finalList = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+                allChannels = finalList
+                groupEntries = buildGroupEntries(finalList, repository.getFavoriteChannelIdsSnapshot())
+                if (isFinishing || isDestroyed) return@launch
+                binding.btnRestoreBuiltinSources.isEnabled = true
+                refreshDrawerState()
+                updateManageTelemetryUi()
+                val msg = if (restored.restoredChannels > 0 || restored.restoredSources > 0) {
+                    "已恢复 ${restored.restoredChannels} 个内置频道 / ${restored.restoredSources} 条线路" +
+                        if (syncRes.success) "（已同步最新）" else ""
+                } else if (syncRes.success) {
+                    "内置源已是完整最新（共 ${finalList.size} 频道）"
+                } else {
+                    "已恢复本地全部内置源（共 ${finalList.size} 频道）"
                 }
+                binding.tvManageHint.text = msg
+                showToast(msg)
             }
         }
+        binding.btnResetDefaults.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("重置全部默认源？")
+                .setMessage("这将清空你导入的自定义频道、脚本和收藏，并恢复出厂默认。\n\n如果只想找回删除的内置源，请使用上方的“恢复同步内置源”。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定重置") { _, _ ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        repository.resetToDefaults()
+                        mainHandler.post {
+                            updateManageTelemetryUi()
+                            binding.tvManageHint.text = "已重置为出厂默认源"
+                            showToast("已重置全部默认源")
+                        }
+                    }
+                }
+                .show()
+        }
         binding.btnCloseManage.setOnClickListener { closeManageDialog() }
+    }
+
+    private fun showChannelActionDialog(item: ChannelDisplayItem, preservePos: Int) {
+        val ch = item.channel
+        val isFav = ch.id in repository.getFavoriteChannelIdsSnapshot()
+        val favLabel = if (isFav) "取消收藏" else "加入我的收藏"
+        val isRecThis = ::streamRecorder.isInitialized && streamRecorder.isRecordingChannel(ch.id)
+        val recLabel = if (isRecThis) "停止录制此频道" else "录制此频道（边录边看）"
+        val actions = arrayOf(
+            favLabel,
+            recLabel,
+            "删除此频道（可随时恢复）"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(ch.name)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> lifecycleScope.launch {
+                        val nowFav = repository.toggleFavoriteChannel(ch.id)
+                        showToast(if (nowFav) "已加入 $GROUP_FAVORITES" else "已取消收藏")
+                        updateOsdFavoriteIcon()
+                        refreshDrawerState(preserveChannelPos = preservePos)
+                    }
+                    1 -> {
+                        if (isRecThis) streamRecorder.stopRecording()
+                        else showStartRecordingOptionsDialog(ch)
+                    }
+                    2 -> confirmAndDeleteChannel(ch, preservePos)
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun confirmAndDeleteChannel(ch: Channel, preservePos: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("删除「${ch.name}」？")
+            .setMessage("删除后重启或同步订阅都不会再出现。\n若之后需要找回，可在控制中心一键「恢复同步内置源」。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                val wasPlaying = dualEngine.getCurrentChannel()?.id == ch.id
+                lifecycleScope.launch {
+                    val removed = withContext(Dispatchers.IO) { repository.removeChannel(ch.id) }
+                    if (!removed || isFinishing || isDestroyed) return@launch
+                    val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+                    allChannels = updated
+                    groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
+                    if (wasPlaying && updated.isNotEmpty()) {
+                        val nextIdx = currentChannelIndex.coerceIn(0, updated.lastIndex)
+                        playChannelAtIndex(nextIdx)
+                    }
+                    updateOsdFavoriteIcon()
+                    updateManageTelemetryUi()
+                    refreshDrawerState(preserveChannelPos = preservePos)
+                    showToast("已删除「${ch.name}」，可随时一键恢复")
+                }
+            }
+            .show()
+    }
+
+    private fun confirmAndDeleteCurrentChannelSource(sourceIndex: Int) {
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
+        val src = ch.sources.getOrNull(sourceIndex) ?: return
+        val isLast = ch.sources.size <= 1
+        val title = if (isLast) "删除最后一条线路？" else "删除线路「${src.label}」？"
+        val message = if (isLast) {
+            "这是「${ch.name}」的唯一线路，删除后该频道也会被移除。需要时可在控制中心一键「恢复同步内置源」。"
+        } else {
+            "删除后该线路不会再自动出现。需要时可在控制中心一键「恢复同步内置源」。"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                val wasActiveSource = sourceIndex == dualEngine.getCurrentSourceIndex()
+                lifecycleScope.launch {
+                    val (removed, channelRemoved) = withContext(Dispatchers.IO) {
+                        repository.removeChannelSource(ch.id, sourceIndex)
+                    }
+                    if (!removed || isFinishing || isDestroyed) return@launch
+                    val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+                    allChannels = updated
+                    groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
+                    if (channelRemoved) {
+                        closeSourcePickerDialog()
+                        if (updated.isNotEmpty()) {
+                            playChannelAtIndex(currentChannelIndex.coerceIn(0, updated.lastIndex))
+                        }
+                        showToast("已删除「${ch.name}」，可随时一键恢复")
+                    } else {
+                        val updatedChannel = updated.firstOrNull { it.id == ch.id }
+                        if (updatedChannel != null && updatedChannel.sources.isNotEmpty()) {
+                            val nextSrcIdx = when {
+                                wasActiveSource -> sourceIndex.coerceIn(0, updatedChannel.sources.lastIndex)
+                                sourceIndex < dualEngine.getCurrentSourceIndex() -> (dualEngine.getCurrentSourceIndex() - 1).coerceIn(0, updatedChannel.sources.lastIndex)
+                                else -> dualEngine.getCurrentSourceIndex().coerceIn(0, updatedChannel.sources.lastIndex)
+                            }
+                            if (wasActiveSource) {
+                                dualEngine.playChannel(updatedChannel, nextSrcIdx)
+                            }
+                            val entries = updatedChannel.sources.mapIndexed { i, s ->
+                                SourcePickerEntry(
+                                    index = i,
+                                    source = s,
+                                    isActive = i == nextSrcIdx,
+                                    healthLabel = dualEngine.getSourceHealthLabel(s.url)
+                                )
+                            }
+                            binding.tvSourcePickerSubtitle.text = "共 ${updatedChannel.sources.size} 条线路 · 点击切换 / 右侧删除"
+                            sourcePickerAdapter.submitList(entries)
+                        }
+                        showToast("已删除线路，可随时一键恢复")
+                    }
+                    updateManageTelemetryUi()
+                    refreshDrawerState()
+                }
+            }
+            .show()
     }
 
     private fun setupNativeImportDialogButtons() {
@@ -1396,14 +1927,37 @@ class MainActivity : AppCompatActivity() {
     private fun refreshImportPreview() {
         val raw = binding.etImportInput.text?.toString()?.trim().orEmpty()
         if (raw.isBlank()) {
-            binding.tvImportPreview.text = "支持：M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入（自动 UTF-8 / GB18030 解码）"
+            binding.tvImportPreview.text = "支持：YouTube 直播/视频网页链接与分享文案、M3U/M3U8、TXT 分组源、TVAuto 骆驼源、JSON 直播列表、多链接批量导入"
             return
         }
         val urls = extractAllHttpUrlsIfUrlList(raw)
         if (urls != null) {
-            val hasGithubBlob = urls.any { it.contains("github.com/", true) && it.contains("/blob/", true) }
+            val ytUrls = urls.filter { YouTubeStreamResolver.isYouTubeUrl(it) }
+            val subUrls = urls.filterNot { YouTubeStreamResolver.isYouTubeUrl(it) }
+            if (ytUrls.isNotEmpty() && subUrls.isEmpty()) {
+                binding.tvImportPreview.text = if (ytUrls.size == 1) {
+                    "已识别 1 个 YouTube 直播/视频链接，点击“立即导入”自动解析标题并立即播放"
+                } else {
+                    "已识别 ${ytUrls.size} 个 YouTube 直播/视频链接，点击“立即导入”自动解析标题并加入频道列表"
+                }
+                return
+            }
+            if (ytUrls.isNotEmpty() && subUrls.isNotEmpty()) {
+                binding.tvImportPreview.text = "已识别 ${subUrls.size} 条订阅链接 + ${ytUrls.size} 个 YouTube 链接，将自动分别导入"
+                return
+            }
+            val hasGithubBlob = subUrls.any { it.contains("github.com/", true) && it.contains("/blob/", true) }
             val extra = if (hasGithubBlob) "（已检测到 GitHub 链接，将自动转为 raw 直链）" else ""
-            binding.tvImportPreview.text = "已识别 ${urls.size} 条远程订阅链接$extra"
+            binding.tvImportPreview.text = "已识别 ${subUrls.size} 条远程订阅链接$extra"
+            return
+        }
+        val shareYtUrls = extractYouTubeUrlsFromShareText(raw)
+        if (shareYtUrls.isNotEmpty()) {
+            binding.tvImportPreview.text = if (shareYtUrls.size == 1) {
+                "已从文本中识别 1 个 YouTube 直播/视频链接，点击“立即导入”自动解析标题并立即播放"
+            } else {
+                "已从文本中识别 ${shareYtUrls.size} 个 YouTube 直播/视频链接，点击“立即导入”自动解析标题并加入频道列表"
+            }
             return
         }
         if (raw.length > 40_000) {
@@ -1421,6 +1975,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun extractYouTubeUrlsFromShareText(rawInput: String): List<String> {
+        if (rawInput.length > 4_000) return emptyList()
+        if (rawInput.contains("#EXT", ignoreCase = true) ||
+            rawInput.contains("#genre#", ignoreCase = true) ||
+            (rawInput.contains("{") && rawInput.contains("}"))
+        ) {
+            return emptyList()
+        }
+        val hasNamedCsvPair = rawInput.lineSequence().any { line ->
+            val t = line.trim()
+            val comma = t.indexOf(',')
+            comma > 0 && (t.substring(comma + 1).trim().startsWith("http://", true) ||
+                t.substring(comma + 1).trim().startsWith("https://", true))
+        }
+        if (hasNamedCsvPair) return emptyList()
+        return YouTubeStreamResolver.extractAllYouTubeUrls(rawInput)
+    }
+
     private fun extractAllHttpUrlsIfUrlList(rawInput: String): List<String>? {
         val lines = rawInput.lineSequence()
             .map { it.trim() }
@@ -1436,6 +2008,7 @@ class MainActivity : AppCompatActivity() {
         hideOsdImmediate()
         if (isDrawerVisible()) closeDrawerImmediate()
         isImportClosing = false
+        applyAdaptiveOverlaySizing()
         binding.nativeImportOverlay.animate().cancel()
         binding.nativeImportCard.animate().cancel()
         binding.nativeImportOverlay.alpha = 0f
@@ -1450,8 +2023,10 @@ class MainActivity : AppCompatActivity() {
             setImportBusy(false)
         }
         refreshImportPreview()
-        binding.etImportInput.post {
-            binding.etImportInput.requestFocus()
+        if (isTvDevice()) {
+            binding.etImportInput.post {
+                binding.etImportInput.requestFocus()
+            }
         }
     }
 
@@ -1534,16 +2109,33 @@ class MainActivity : AppCompatActivity() {
         if (isImportInProgress) return
         val rawInput = binding.etImportInput.text?.toString()?.trim().orEmpty()
         if (rawInput.isBlank()) {
-            showToast("请先粘贴订阅链接或直播源文本")
+            showToast("请先粘贴订阅链接、YouTube 链接或直播源文本")
             return
         }
-        val group = binding.etImportGroup.text?.toString()?.trim()?.ifBlank { Repository.GROUP_CUSTOM } ?: Repository.GROUP_CUSTOM
+        val rawGroupInput = binding.etImportGroup.text?.toString()?.trim().orEmpty()
+        val group = rawGroupInput.ifBlank { Repository.GROUP_CUSTOM }
+        val ytTargetGroup = rawGroupInput.ifBlank { Repository.GROUP_YOUTUBE }
         val saveAsSub = binding.cbSaveSubscription.isChecked
         val replaceCustom = binding.cbReplaceCustom.isChecked
         val urlList = extractAllHttpUrlsIfUrlList(rawInput)
+        val ytUrlsFromList = urlList?.filter { YouTubeStreamResolver.isYouTubeUrl(it) }.orEmpty()
+        val subUrlsFromList = urlList?.filterNot { YouTubeStreamResolver.isYouTubeUrl(it) }.orEmpty()
+        val shareYtUrls = if (urlList == null) extractYouTubeUrlsFromShareText(rawInput) else emptyList()
 
         hideSoftKeyboard()
         setImportBusy(true)
+        if (ytUrlsFromList.isNotEmpty() || shareYtUrls.isNotEmpty()) {
+            val ytUrls = (ytUrlsFromList + shareYtUrls).distinct()
+            importYouTubeLinks(
+                ytUrls = ytUrls,
+                subUrls = subUrlsFromList,
+                ytGroup = ytTargetGroup,
+                subGroup = group,
+                saveAsSubOrFav = saveAsSub,
+                replaceCustom = replaceCustom
+            )
+            return
+        }
         if (urlList != null && urlList.size == 1) {
             val singleUrl = urlList.first()
             lifecycleScope.launch {
@@ -1596,6 +2188,119 @@ class MainActivity : AppCompatActivity() {
             }
         } else {
             executeDirectTextImport(rawInput, group, replaceCustom)
+        }
+    }
+
+    private fun importYouTubeLinks(
+        ytUrls: List<String>,
+        subUrls: List<String>,
+        ytGroup: String,
+        subGroup: String,
+        saveAsSubOrFav: Boolean,
+        replaceCustom: Boolean
+    ) {
+        lifecycleScope.launch {
+            data class YtImportResult(
+                val addedChannels: List<Channel>,
+                val subSucceeded: Int,
+                val subChannels: Int,
+                val subSources: Int,
+                val subError: String?
+            )
+            val outcome = withContext(Dispatchers.IO) {
+                runCatching {
+                    val savedChannels = mutableListOf<Channel>()
+                    val favIdsToAdd = mutableListOf<String>()
+                    for (rawUrl in ytUrls) {
+                        val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
+                        if (!normalized.startsWith("http://", true) && !normalized.startsWith("https://", true)) {
+                            continue
+                        }
+                        val title = youtubeMetaResolver.fetchFriendlyTitle(normalized)
+                            .ifBlank { YouTubeStreamResolver.deriveFallbackTitle(normalized) }
+                        val channelId = "yt_${Integer.toHexString(normalized.hashCode())}"
+                        val channel = Channel(
+                            id = channelId,
+                            name = title,
+                            group = ytGroup,
+                            logo = "",
+                            sources = mutableListOf(
+                                StreamSource(
+                                    url = normalized,
+                                    engine = EngineType.WEB,
+                                    label = "YouTube"
+                                )
+                            ),
+                            sourceType = SourceType.CUSTOM
+                        )
+                        repository.addOrUpdateCustomChannel(channel)
+                        savedChannels.add(channel)
+                        if (saveAsSubOrFav) favIdsToAdd.add(channelId)
+                    }
+                    if (favIdsToAdd.isNotEmpty()) {
+                        repository.updateConfig { cfg ->
+                            cfg.copy(favoriteChannelIds = cfg.favoriteChannelIds + favIdsToAdd)
+                        }
+                    }
+                    var subSucceeded = 0
+                    var subChannels = 0
+                    var subSources = 0
+                    var subError: String? = null
+                    if (subUrls.isNotEmpty()) {
+                        val batchRes = repository.importMultipleUrls(
+                            urls = subUrls,
+                            defaultGroup = subGroup,
+                            saveAsSubscription = saveAsSubOrFav,
+                            replaceExistingCustom = replaceCustom
+                        )
+                        subSucceeded = batchRes.succeededCount
+                        subChannels = batchRes.channels
+                        subSources = batchRes.sources
+                        subError = batchRes.lastError
+                    }
+                    YtImportResult(savedChannels, subSucceeded, subChannels, subSources, subError)
+                }
+            }
+            if (isFinishing || isDestroyed) return@launch
+            setImportBusy(false)
+            outcome.fold(
+                onSuccess = { res ->
+                    if (res.addedChannels.isEmpty() && res.subSucceeded == 0) {
+                        showToast("导入失败：${res.subError ?: "未识别到有效的 YouTube 链接"}")
+                        return@fold
+                    }
+                    if (res.addedChannels.size == 1 && subUrls.isEmpty()) {
+                        val added = res.addedChannels.first()
+                        binding.etImportInput.text?.clear()
+                        binding.etImportGroup.text?.clear()
+                        binding.cbReplaceCustom.isChecked = false
+                        refreshImportPreview()
+                        closeNativeImportDialog()
+                        val updated = withContext(Dispatchers.IO) { repository.getChannelsSnapshot() }
+                        allChannels = updated
+                        groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
+                        val idx = updated.indexOfFirst { it.id == added.id }
+                        if (idx >= 0) {
+                            playChannelAtIndex(idx)
+                        } else {
+                            dualEngine.playChannel(added, 0)
+                        }
+                        showToast("已添加并播放：${added.name}")
+                    } else {
+                        val totalChannels = res.addedChannels.size + res.subChannels
+                        val totalSources = res.addedChannels.size + res.subSources
+                        val msg = if (subUrls.isNotEmpty()) {
+                            "导入完成：${res.addedChannels.size} 个 YouTube 频道 + ${res.subSucceeded}/${subUrls.size} 条订阅（共 $totalChannels 频道）"
+                        } else {
+                            "已导入 ${res.addedChannels.size} 个 YouTube 频道到「$ytGroup」"
+                        }
+                        finishNativeImportSuccess(totalChannels, totalSources, msg)
+                    }
+                },
+                onFailure = { err ->
+                    showToast("YouTube 导入失败：${err.message ?: "请检查网络或链接"}")
+                }
+            )
         }
     }
 
@@ -1665,9 +2370,11 @@ class MainActivity : AppCompatActivity() {
                     isScreenLocked -> setScreenLocked(false)
                     isNativeImportVisible() -> closeNativeImportDialog()
                     isQrZoomVisible() -> closeQrZoomDialog()
+                    isDvrOverlayVisible() -> closeDvrLibraryDialog()
                     isSourcePickerVisible() -> closeSourcePickerDialog()
                     isManageDialogVisible() -> closeManageDialog()
                     isDrawerVisible() -> closeDrawer()
+                    isRecordingPlaybackActive -> exitRecordingPlaybackToLive()
                     dualEngine.webController.isRawMode -> exitRawMode()
                     else -> handleDoubleBackExit()
                 }
@@ -1735,10 +2442,15 @@ class MainActivity : AppCompatActivity() {
     private fun playChannelAtIndex(index: Int) {
         if (allChannels.isEmpty()) return
         val safeIdx = index.coerceIn(0, allChannels.lastIndex)
+        val ch = allChannels[safeIdx]
+        val prevId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id
+        if (prevId != null && prevId != ch.id && allChannels.any { it.id == prevId }) {
+            previousChannelId = prevId
+        }
         currentChannelIndex = safeIdx
         previewChannelIndex = safeIdx
         isSwitchPending = false
-        val ch = allChannels[safeIdx]
+        isRecordingPlaybackActive = false
         recordRecentChannel(ch.id)
         dualEngine.playChannel(ch, 0)
         updateMobilePlayPauseIcon(false)
@@ -1747,7 +2459,110 @@ class MainActivity : AppCompatActivity() {
             dualEngine.webController.setMuted(true)
         }
         updateRawModeUi()
+        updateRecBadgeUi()
         lifecycleScope.launch(Dispatchers.IO) { repository.updateLastChannelId(ch.id) }
+    }
+
+    private fun resolvePreviousChannelIndex(currentId: String?): Int? {
+        val candidateId = previousChannelId?.takeIf { it.isNotBlank() && it != currentId }
+        if (candidateId != null) {
+            val idx = allChannels.indexOfFirst { it.id == candidateId }
+            if (idx >= 0) return idx
+        }
+        val fallbackId = recentChannelIds.firstOrNull { it != currentId && allChannels.any { ch -> ch.id == it } }
+        return fallbackId?.let { id -> allChannels.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+    }
+
+    private fun switchToPreviousChannel() {
+        val currentId = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id
+        val prevIdx = resolvePreviousChannelIndex(currentId)
+        if (prevIdx == null) {
+            showToast("暂无可回看的上次频道")
+            return
+        }
+        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        val prevCh = allChannels[prevIdx]
+        playChannelAtIndex(prevIdx)
+        showToast("已回看：${prevCh.name}")
+    }
+
+    private fun jumpToChannelNumber(number: Int) {
+        if (number in 1..allChannels.size) {
+            if (isDrawerVisible()) closeDrawerImmediate()
+            if (isSourcePickerVisible()) closeSourcePickerImmediate()
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            playChannelAtIndex(number - 1)
+        } else {
+            showToast("未找到台号 $number")
+        }
+    }
+
+    private fun toggleMutePlayback() {
+        isMuted = !isMuted
+        dualEngine.exoController.setMuted(isMuted)
+        dualEngine.webController.setMuted(isMuted)
+        updateMuteIconUi()
+        if (isManageDialogVisible()) {
+            updateManagePlaybackUi()
+            syncManageSliders()
+        }
+        showToast(if (isMuted) "已静音" else "已恢复声音")
+    }
+
+    private fun adjustVolumeByStep(deltaStep: Int) {
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+        val targetVol = (currentVol + deltaStep).coerceIn(0, maxVol)
+        runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0) }
+        if (targetVol > 0 && isMuted) {
+            isMuted = false
+            dualEngine.exoController.setMuted(false)
+            dualEngine.webController.setMuted(false)
+            updateMuteIconUi()
+        } else if (targetVol == 0 && !isMuted) {
+            isMuted = true
+            dualEngine.exoController.setMuted(true)
+            dualEngine.webController.setMuted(true)
+            updateMuteIconUi()
+        }
+        if (isManageDialogVisible()) {
+            updateManagePlaybackUi()
+            syncManageSliders()
+        }
+        val pct = Math.round((targetVol.toFloat() / maxVol.toFloat()) * 100f).coerceIn(0, 100)
+        showMobileGestureHud(
+            iconRes = if (targetVol == 0 || isMuted) R.drawable.ic_apple_volume_off else R.drawable.ic_apple_volume_on,
+            label = if (targetVol == 0) "静音" else "音量 $pct%",
+            progress = pct
+        )
+        scheduleHideMobileGestureHud(1100L)
+    }
+
+    private fun toggleFavoriteCurrentChannel(resetOsdAfter: Boolean = false) {
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
+        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        lifecycleScope.launch {
+            val isFav = repository.toggleFavoriteChannel(ch.id)
+            updateOsdFavoriteIcon(isFav)
+            binding.btnOsdFavorite.animate().cancel()
+            binding.btnOsdFavorite.scaleX = 0.78f
+            binding.btnOsdFavorite.scaleY = 0.78f
+            binding.btnOsdFavorite.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(240L)
+                .setInterpolator(android.view.animation.OvershootInterpolator(2.2f))
+                .start()
+            if (isManageDialogVisible()) updateManageTelemetryUi()
+            showToast(if (isFav) "已收藏 ${ch.name}" else "已取消收藏 ${ch.name}")
+            if (resetOsdAfter) resetOsdTimeout()
+        }
+    }
+
+    private fun injectRemoteKeyEvent(keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
     private fun stepChannelDebounced(delta: Int) {
@@ -1803,6 +2618,7 @@ class MainActivity : AppCompatActivity() {
         closeDrawerImmediate()
         closeSourcePickerImmediate()
         closeQrZoomImmediate()
+        closeDvrLibraryImmediate()
         isManageClosing = false
         binding.manageDialogOverlay.animate().cancel()
         binding.manageDialogCard.animate().cancel()
@@ -1826,6 +2642,7 @@ class MainActivity : AppCompatActivity() {
         binding.numericJumpCard.animate().cancel()
         binding.numericJumpCard.visibility = View.GONE
         binding.rawModeBadge.visibility = View.GONE
+        binding.recStatusBadge.visibility = View.GONE
         mainHandler.removeCallbacks(hideGestureHudRunnable)
         binding.mobileGestureHud.animate().cancel()
         binding.mobileGestureHud.visibility = View.GONE
@@ -1868,6 +2685,38 @@ class MainActivity : AppCompatActivity() {
         binding.tvNumericPreview.text = if (num != null && num in 1..allChannels.size) allChannels[num - 1].name else "无此台号"
         mainHandler.removeCallbacks(numericCommitRunnable)
         mainHandler.postDelayed(numericCommitRunnable, 1500L)
+    }
+
+    private fun backspaceNumericBuffer() {
+        if (numericBuffer.isEmpty()) {
+            cancelNumericBuffer()
+            return
+        }
+        numericBuffer.deleteCharAt(numericBuffer.lastIndex)
+        if (numericBuffer.isEmpty()) {
+            cancelNumericBuffer()
+            return
+        }
+        val num = numericBuffer.toString().toIntOrNull()
+        binding.tvNumericInput.text = numericBuffer.toString()
+        binding.tvNumericPreview.text = if (num != null && num in 1..allChannels.size) allChannels[num - 1].name else "无此台号"
+        mainHandler.removeCallbacks(numericCommitRunnable)
+        mainHandler.postDelayed(numericCommitRunnable, 1500L)
+    }
+
+    private fun commitNumericBufferImmediate() {
+        mainHandler.removeCallbacks(numericCommitRunnable)
+        numericCommitRunnable.run()
+    }
+
+    private fun cancelNumericBuffer() {
+        numericBuffer.clear()
+        mainHandler.removeCallbacks(numericCommitRunnable)
+        binding.numericJumpCard.animate().cancel()
+        binding.numericJumpCard.visibility = View.GONE
+        binding.numericJumpCard.alpha = 1f
+        binding.numericJumpCard.scaleX = 1f
+        binding.numericJumpCard.scaleY = 1f
     }
 
     private fun openDrawerAtCurrentChannel(preferAllGroup: Boolean = isCompactDrawerMode()) {
@@ -1961,7 +2810,7 @@ class MainActivity : AppCompatActivity() {
         groupEntries = buildGroupEntries(allChannels, favIds)
         if (!isDrawerVisible()) return
 
-        binding.tvDrawerSubtitle.text = "共 ${allChannels.size} 个频道 · 长按收藏"
+        binding.tvDrawerSubtitle.text = "共 ${allChannels.size} 个频道 · 长按收藏或删除"
         val targetIdx = prevGroupName?.let { name -> groupEntries.indexOfFirst { it.name == name }.takeIf { it >= 0 } } ?: 0
         groupAdapter.submitList(groupEntries, targetIdx)
         if (currentSearchQuery.isNotEmpty()) {
@@ -2035,12 +2884,12 @@ class MainActivity : AppCompatActivity() {
             )
         }
         binding.tvSourcePickerTitle.text = ch.name
-        binding.tvSourcePickerSubtitle.text = "共 ${ch.sources.size} 条线路 · 点击立即切换"
+        binding.tvSourcePickerSubtitle.text = "共 ${ch.sources.size} 条线路 · 点击切换 / 右侧删除"
         sourcePickerAdapter.submitList(entries)
         isSourcePickerClosing = false
+        applyAdaptiveOverlaySizing()
         binding.sourcePickerOverlay.animate().cancel()
         binding.sourcePickerCard.animate().cancel()
-        binding.sourcePickerCard.layoutParams.width = minOf(dpToPx(420f).toInt(), (resources.displayMetrics.widthPixels * 0.88f).toInt())
         binding.sourcePickerOverlay.alpha = 0f
         binding.sourcePickerOverlay.visibility = View.VISIBLE
         binding.sourcePickerOverlay.bringToFront()
@@ -2049,9 +2898,11 @@ class MainActivity : AppCompatActivity() {
         binding.sourcePickerCard.scaleY = 0.94f
         binding.sourcePickerOverlay.animate().alpha(1f).setDuration(200L).setInterpolator(appleEaseOut).start()
         binding.sourcePickerCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(240L).setInterpolator(appleEaseOut).start()
-        binding.rvSourcePicker.post {
-            binding.rvSourcePicker.findViewHolderForAdapterPosition(activeSrcIdx)?.itemView?.requestFocus()
-                ?: binding.btnCloseSourcePicker.requestFocus()
+        if (isTvDevice()) {
+            binding.rvSourcePicker.post {
+                binding.rvSourcePicker.findViewHolderForAdapterPosition(activeSrcIdx)?.itemView?.requestFocus()
+                    ?: binding.btnCloseSourcePicker.requestFocus()
+            }
         }
     }
 
@@ -2088,12 +2939,97 @@ class MainActivity : AppCompatActivity() {
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
     }
 
+    private fun isTabletDevice(): Boolean =
+        !isTvDevice() && resources.configuration.smallestScreenWidthDp >= 600
+
+    private fun windowWidthPx(): Int =
+        binding.root.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+
+    private fun windowHeightPx(): Int =
+        binding.root.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+
     private fun isCompactDrawerMode(): Boolean {
-        if (!isTvDevice()) return true
-        val dm = resources.displayMetrics
-        val heightDp = dm.heightPixels / dm.density
-        val widthDp = dm.widthPixels / dm.density
-        return heightDp < 520f || widthDp < 600f
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val heightDp = windowHeightPx() / density
+        val widthDp = windowWidthPx() / density
+        if (heightDp < 520f || widthDp < 600f) return true
+        return !isTvDevice() && !isTabletDevice()
+    }
+
+    private fun applyAdaptiveOverlaySizing() {
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val w = windowWidthPx()
+        val h = windowHeightPx()
+        val tablet = isTabletDevice()
+
+        val manageW = MobileGestureMath.computeDialogCardWidthPx(
+            windowWidthPx = w,
+            maxDp = if (tablet) 760f else 680f,
+            ratio = 0.94f,
+            density = density
+        )
+        binding.manageDialogCard.layoutParams?.let { lp ->
+            if (lp.width != manageW) {
+                lp.width = manageW
+                binding.manageDialogCard.layoutParams = lp
+            }
+        }
+
+        val sourceW = MobileGestureMath.computeDialogCardWidthPx(
+            windowWidthPx = w,
+            maxDp = if (tablet) 480f else 420f,
+            ratio = 0.90f,
+            density = density
+        )
+        binding.sourcePickerCard.layoutParams?.let { lp ->
+            if (lp.width != sourceW) {
+                lp.width = sourceW
+                binding.sourcePickerCard.layoutParams = lp
+            }
+        }
+
+        val importW = MobileGestureMath.computeDialogCardWidthPx(
+            windowWidthPx = w,
+            maxDp = if (tablet) 640f else 580f,
+            ratio = 0.92f,
+            density = density
+        )
+        binding.nativeImportCard.layoutParams?.let { lp ->
+            if (lp.width != importW) {
+                lp.width = importW
+                binding.nativeImportCard.layoutParams = lp
+            }
+        }
+
+        val dvrW = MobileGestureMath.computeDialogCardWidthPx(
+            windowWidthPx = w,
+            maxDp = if (tablet) 720f else 640f,
+            ratio = 0.94f,
+            density = density
+        )
+        binding.dvrCard.layoutParams?.let { lp ->
+            if (lp.width != dvrW) {
+                lp.width = dvrW
+                binding.dvrCard.layoutParams = lp
+            }
+        }
+
+        val osdW = minOf(dpToPx(if (tablet) 360f else 312f).toInt(), (w * 0.56f).toInt())
+        binding.osdContainer.layoutParams?.let { lp ->
+            if (lp.width != osdW) {
+                lp.width = osdW
+                binding.osdContainer.layoutParams = lp
+            }
+        }
+
+        val qrSize = MobileGestureMath.computeAdaptiveQrSizePx(h, w, density)
+        binding.ivQrZoomImage.layoutParams?.let { lp ->
+            if (lp.width != qrSize || lp.height != qrSize) {
+                lp.width = qrSize
+                lp.height = qrSize
+                binding.ivQrZoomImage.layoutParams = lp
+            }
+        }
     }
 
     private data class DrawerGeometry(
@@ -2104,30 +3040,37 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun computeDrawerGeometry(): DrawerGeometry {
-        val dm = resources.displayMetrics
-        val density = dm.density
-        val widthPx = dm.widthPixels
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val widthPx = windowWidthPx()
+        val heightPx = windowHeightPx()
         val widthDp = widthPx / density
         val compact = isCompactDrawerMode()
-        val isLandscape = widthPx >= dm.heightPixels
+        val tablet = isTabletDevice()
+        val isLandscape = widthPx >= heightPx
 
         val targetDrawerPx: Int
         val railDp: Float
         if (compact) {
             if (isLandscape) {
-                targetDrawerPx = (widthPx * 0.27f).toInt().coerceIn(
-                    dpToPx(236f).toInt(),
-                    dpToPx(296f).toInt()
+                targetDrawerPx = (widthPx * 0.36f).toInt().coerceIn(
+                    dpToPx(264f).toInt(),
+                    dpToPx(348f).toInt()
                 )
-                railDp = 76f
+                railDp = 80f
             } else {
-                targetDrawerPx = minOf(dpToPx(276f).toInt(), (widthPx * 0.72f).toInt())
-                railDp = 76f
+                targetDrawerPx = minOf(dpToPx(336f).toInt(), (widthPx * 0.84f).toInt())
+                railDp = 78f
             }
+        } else if (tablet) {
+            targetDrawerPx = (widthPx * 0.36f).toInt().coerceIn(
+                dpToPx(340f).toInt(),
+                dpToPx(460f).toInt()
+            )
+            railDp = if (widthDp >= 1080f) 96f else 88f
         } else {
-            targetDrawerPx = (widthPx * 0.26f).toInt().coerceIn(
-                dpToPx(256f).toInt(),
-                dpToPx(340f).toInt()
+            targetDrawerPx = (widthPx * 0.28f).toInt().coerceIn(
+                dpToPx(272f).toInt(),
+                dpToPx(360f).toInt()
             )
             railDp = if (widthDp >= 1080f) 88f else 82f
         }
@@ -2152,17 +3095,17 @@ class MainActivity : AppCompatActivity() {
         binding.drawerPanel.setBackgroundResource(
             if (compact || ultra) R.drawable.bg_glass_panel_compact else R.drawable.bg_glass_panel
         )
-        val padH = dpToPx(if (compact) 6f else 8f).toInt()
-        val padV = dpToPx(if (compact) 6f else 10f).toInt()
+        val padH = dpToPx(if (compact) 6f else 10f).toInt()
+        val padV = dpToPx(if (compact) 6f else 12f).toInt()
         binding.drawerPanel.setPadding(padH, padV, padH, padV)
 
         binding.drawerHeaderRow.visibility = if (compact) View.GONE else View.VISIBLE
         binding.drawerDividerBottom.visibility = if (compact || ultra) View.GONE else View.VISIBLE
         binding.tvDrawerFooterHint.visibility = if (compact || ultra) View.GONE else View.VISIBLE
         binding.tvDrawerFooterHint.text = if (tv) {
-            "方向键选台 · 确认播放 · 长按收藏"
+            "方向键选台 · 确认播放 · 长按收藏或删除"
         } else {
-            "轻点左侧展开频道 · 长按收藏 · 左滑切线"
+            "轻点左侧展开 · 左滑关闭 · 长按收藏或删除"
         }
 
         (binding.drawerSearchRow.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
@@ -2318,10 +3261,7 @@ class MainActivity : AppCompatActivity() {
         if (isCurrentlyInPip()) return
         hideOsdImmediate()
         isManageClosing = false
-        val targetWidth = minOf(dpToPx(680f).toInt(), (resources.displayMetrics.widthPixels * 0.94f).toInt())
-        binding.manageDialogCard.layoutParams = binding.manageDialogCard.layoutParams.apply {
-            width = targetWidth
-        }
+        applyAdaptiveOverlaySizing()
         binding.manageDialogOverlay.animate().cancel()
         binding.manageDialogCard.animate().cancel()
         binding.manageDialogOverlay.alpha = 0f
@@ -2337,9 +3277,11 @@ class MainActivity : AppCompatActivity() {
         syncManageSliders()
         updateManageSleepTimerUi()
         startLocalWebServer()
-        binding.manageDialogCard.postDelayed({
-            if (isManageDialogVisible()) binding.btnToggleRawMode.requestFocus()
-        }, 60L)
+        if (isTvDevice()) {
+            binding.manageDialogCard.postDelayed({
+                if (isManageDialogVisible()) binding.btnToggleRawMode.requestFocus()
+            }, 60L)
+        }
     }
 
     private fun cycleResizeModeAndNotify() {
@@ -2376,12 +3318,24 @@ class MainActivity : AppCompatActivity() {
         binding.btnManageWebRender.text = currentWebRenderLabel
         binding.btnManageWebSniff.text = dualEngine.getShortAutoNativeTakeoverLabel()
         binding.btnManageMute.text = if (isMuted) "声音：静音" else "声音：开"
+        updateManageDvrUi()
         updateManageTelemetryUi()
     }
 
     private fun updateManageTelemetryUi() {
         val favCount = repository.getFavoriteChannelIdsSnapshot().size
-        binding.tvManageStats.text = "${allChannels.size} 频道 · ${favCount} 收藏"
+        val (dismissedCh, dismissedSrc) = repository.getDismissedBuiltinCounts()
+        val dismissedTotal = dismissedCh + dismissedSrc
+        binding.tvManageStats.text = if (dismissedTotal > 0) {
+            "${allChannels.size} 频道 · ${favCount} 收藏 · 已删 $dismissedTotal"
+        } else {
+            "${allChannels.size} 频道 · ${favCount} 收藏"
+        }
+        binding.btnRestoreBuiltinSources.text = if (dismissedTotal > 0) {
+            "恢复同步内置源 ($dismissedTotal)"
+        } else {
+            "恢复同步内置源"
+        }
         val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
         if (ch == null) {
             binding.ivManageChannelLogo.text = ""
@@ -2405,7 +3359,12 @@ class MainActivity : AppCompatActivity() {
         binding.tvManageHealthPill.text = health
         val engineType = dualEngine.getCurrentEngineType()
         val quality = resolveRealQualityLabel(engineType)
-        binding.tvManageNowPlaying.text = "线路 ${idx + 1}/$total · ${engineType.name}${quality?.let { " · $it" }.orEmpty()}"
+        val audioExt = if (engineType != EngineType.WEB) dualEngine.getAudioExtensionLabel() else ""
+        binding.tvManageNowPlaying.text = buildString {
+            append("线路 ${idx + 1}/$total · ${engineType.name}")
+            if (!quality.isNullOrBlank()) append(" · $quality")
+            if (audioExt.isNotBlank()) append(" · $audioExt")
+        }
     }
 
     private fun syncManageSliders() {
@@ -2489,6 +3448,7 @@ class MainActivity : AppCompatActivity() {
         binding.ivQrZoomImage.setImageBitmap(qr)
         binding.tvQrZoomUrl.text = lastLanServerUrl.ifBlank { binding.tvServerUrl.text }
         updateQrStatusTexts()
+        applyAdaptiveOverlaySizing()
         binding.qrZoomOverlay.animate().cancel()
         binding.qrZoomCard.animate().cancel()
         binding.qrZoomOverlay.alpha = 0f
@@ -2498,7 +3458,7 @@ class MainActivity : AppCompatActivity() {
         binding.qrZoomOverlay.bringToFront()
         binding.qrZoomOverlay.animate().alpha(1f).setDuration(180L).setInterpolator(appleEaseOut).start()
         binding.qrZoomCard.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(appleEaseOut).start()
-        binding.btnCloseQrZoom.requestFocus()
+        if (isTvDevice()) binding.btnCloseQrZoom.requestFocus()
     }
 
     private fun closeQrZoomDialog() {
@@ -2771,7 +3731,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showOsd(channel: Channel, globalIndex: Int, sourceIndex: Int, engineType: EngineType, notice: String? = null) {
         if (isCurrentlyInPip()) return
-        binding.osdContainer.layoutParams.width = minOf(dpToPx(312f).toInt(), (resources.displayMetrics.widthPixels * 0.56f).toInt())
+        val osdMaxDp = if (isTabletDevice()) 360f else 312f
+        binding.osdContainer.layoutParams.width = minOf(dpToPx(osdMaxDp).toInt(), (windowWidthPx() * 0.56f).toInt())
         val total = channel.sources.size.coerceAtLeast(1)
         val idx = sourceIndex.coerceIn(0, total - 1)
         binding.tvOsdClock.text = clockFormat.format(Date())
@@ -2923,6 +3884,7 @@ class MainActivity : AppCompatActivity() {
     private fun isQrZoomVisible() = binding.qrZoomOverlay.visibility == View.VISIBLE
     private fun isNativeImportVisible() = binding.nativeImportOverlay.visibility == View.VISIBLE
     private fun isSourcePickerVisible() = binding.sourcePickerOverlay.visibility == View.VISIBLE
+    private fun isDvrOverlayVisible() = binding.dvrOverlay.visibility == View.VISIBLE
 
     private fun isHandledFullscreenKey(code: Int) = code in listOf(
         KeyEvent.KEYCODE_DPAD_UP,
@@ -2931,10 +3893,30 @@ class MainActivity : AppCompatActivity() {
         KeyEvent.KEYCODE_DPAD_DOWN,
         KeyEvent.KEYCODE_CHANNEL_DOWN,
         KeyEvent.KEYCODE_PAGE_DOWN,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+        KeyEvent.KEYCODE_MEDIA_NEXT,
         KeyEvent.KEYCODE_DPAD_CENTER,
         KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_GUIDE,
+        KeyEvent.KEYCODE_TV,
         KeyEvent.KEYCODE_DPAD_RIGHT,
         KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_STOP,
+        KeyEvent.KEYCODE_MEDIA_RECORD,
+        KeyEvent.KEYCODE_VOLUME_MUTE,
+        KeyEvent.KEYCODE_MUTE,
+        KeyEvent.KEYCODE_LAST_CHANNEL,
+        KeyEvent.KEYCODE_TV_INPUT,
+        KeyEvent.KEYCODE_CAPTIONS,
+        KeyEvent.KEYCODE_BOOKMARK,
+        KeyEvent.KEYCODE_PROG_RED,
+        KeyEvent.KEYCODE_PROG_GREEN,
+        KeyEvent.KEYCODE_PROG_YELLOW,
+        KeyEvent.KEYCODE_PROG_BLUE,
+        KeyEvent.KEYCODE_DEL,
         KeyEvent.KEYCODE_MENU,
         KeyEvent.KEYCODE_SETTINGS,
         KeyEvent.KEYCODE_INFO,
@@ -2943,21 +3925,753 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyOverscanAndEdgeToEdgePadding() {
         val tv = isTvDevice()
-        val padH = dpToPx(if (tv) 28f else 10f).toInt()
-        val padV = dpToPx(if (tv) 24f else 6f).toInt()
-        val dialogPad = dpToPx(if (tv) 16f else 10f).toInt()
-        val importPad = dpToPx(8f).toInt()
+        val tablet = isTabletDevice()
+        val padH = dpToPx(when { tv -> 28f; tablet -> 20f; else -> 10f }).toInt()
+        val padV = dpToPx(when { tv -> 24f; tablet -> 14f; else -> 6f }).toInt()
+        val dialogPad = dpToPx(when { tv -> 16f; tablet -> 24f; else -> 10f }).toInt()
+        val importPad = dpToPx(if (tablet) 18f else 10f).toInt()
         ViewCompat.setOnApplyWindowInsetsListener(binding.overlaySafeAreaContainer) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars())
             val imeBottom = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
             val safeBottom = maxOf(padV, bars.bottom)
-            v.setPadding(maxOf(padH, bars.left), maxOf(padV, bars.top), maxOf(padH, bars.right), safeBottom)
-            binding.manageDialogOverlay.setPadding(maxOf(dialogPad, bars.left), maxOf(dialogPad, bars.top), maxOf(dialogPad, bars.right), maxOf(dialogPad, bars.bottom))
-            binding.sourcePickerOverlay.setPadding(maxOf(dialogPad, bars.left), maxOf(dialogPad, bars.top), maxOf(dialogPad, bars.right), maxOf(dialogPad, bars.bottom))
+            val safeLeft = maxOf(padH, bars.left)
+            val safeTop = maxOf(padV, bars.top)
+            val safeRight = maxOf(padH, bars.right)
+            v.setPadding(safeLeft, safeTop, safeRight, safeBottom)
+            binding.manageDialogOverlay.setPadding(
+                maxOf(dialogPad, bars.left),
+                maxOf(dialogPad, bars.top),
+                maxOf(dialogPad, bars.right),
+                maxOf(dialogPad, bars.bottom)
+            )
+            binding.sourcePickerOverlay.setPadding(
+                maxOf(dialogPad, bars.left),
+                maxOf(dialogPad, bars.top),
+                maxOf(dialogPad, bars.right),
+                maxOf(dialogPad, bars.bottom)
+            )
+            binding.qrZoomOverlay.setPadding(
+                maxOf(dialogPad, bars.left),
+                maxOf(dialogPad, bars.top),
+                maxOf(dialogPad, bars.right),
+                maxOf(dialogPad, bars.bottom)
+            )
+            binding.dvrOverlay.setPadding(
+                maxOf(dialogPad, bars.left),
+                maxOf(dialogPad, bars.top),
+                maxOf(dialogPad, bars.right),
+                maxOf(dialogPad, bars.bottom)
+            )
             val extraImeBottom = (imeBottom - safeBottom).coerceAtLeast(0)
-            binding.nativeImportOverlay.setPadding(importPad, importPad, importPad, importPad + extraImeBottom)
+            binding.nativeImportOverlay.setPadding(
+                maxOf(importPad, bars.left),
+                maxOf(importPad, bars.top),
+                maxOf(importPad, bars.right),
+                maxOf(importPad, bars.bottom) + extraImeBottom
+            )
             insets
         }
+    }
+
+    private fun setupDvrUi() {
+        dvrRecordingAdapter = DvrRecordingAdapter(
+            onPlayClick = { item -> playSavedRecording(item) },
+            onExportMp4Click = { item -> showRecordingExportMenu(item) },
+            onDeleteClick = { item -> confirmDeleteRecording(item) },
+            onItemMoreClick = { item -> showRecordingActionsDialog(item) }
+        )
+        binding.rvDvrRecordings.layoutManager = LinearLayoutManager(this)
+        binding.rvDvrRecordings.adapter = dvrRecordingAdapter
+        binding.dvrOverlay.setOnClickListener { closeDvrLibraryDialog() }
+        binding.dvrCard.setOnClickListener { /* Consume taps inside DVR card */ }
+        binding.btnCloseDvr.setOnClickListener { closeDvrLibraryDialog() }
+        binding.btnDvrSettings.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            showDvrSettingsDialog()
+        }
+        binding.btnDvrChooseStorage.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            showDvrStoragePickerDialog()
+        }
+        binding.btnDvrFilterAll.setOnClickListener { selectDvrFilter(DvrRecordingFilter.ALL) }
+        binding.btnDvrFilterCompleted.setOnClickListener { selectDvrFilter(DvrRecordingFilter.COMPLETED) }
+        binding.btnDvrFilterTs.setOnClickListener { selectDvrFilter(DvrRecordingFilter.CONVERTIBLE_TS) }
+        binding.btnDvrFilterPartial.setOnClickListener { selectDvrFilter(DvrRecordingFilter.PARTIAL) }
+        binding.btnDvrStopActive.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            streamRecorder.stopRecording()
+        }
+        binding.btnDvrGotoChannel.setOnClickListener {
+            val active = lastActiveRecSnapshot ?: return@setOnClickListener
+            val idx = allChannels.indexOfFirst { it.id == active.channelId }
+            closeDvrLibraryDialog()
+            if (idx >= 0) {
+                playChannelAtIndex(idx)
+                showToast("正在边录边看：${active.channelName}")
+            }
+        }
+        updateDvrFilterButtonsUi()
+        refreshDvrStorageUi()
+        updateRecBadgeUi()
+        updateManageDvrUi()
+    }
+
+    private fun observeDvrState() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    streamRecorder.activeSnapshot.collect { snap ->
+                        lastActiveRecSnapshot = snap
+                        updateRecBadgeUi()
+                        updateManageDvrUi()
+                        updateDvrActiveBanner(snap)
+                    }
+                }
+                launch {
+                    streamRecorder.recordings.collect { list ->
+                        latestRecordingsList = list
+                        applyDvrFilterAndRender()
+                        refreshDvrStorageUi()
+                    }
+                }
+                launch {
+                    streamRecorder.remuxProgress.collect { progressMap ->
+                        latestRemuxProgress = progressMap
+                        dvrRecordingAdapter.updateRemuxProgress(progressMap)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun selectDvrFilter(filter: DvrRecordingFilter) {
+        performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+        activeDvrFilter = filter
+        updateDvrFilterButtonsUi()
+        applyDvrFilterAndRender()
+    }
+
+    private fun updateDvrFilterButtonsUi() {
+        val pairs = listOf(
+            DvrRecordingFilter.ALL to binding.btnDvrFilterAll,
+            DvrRecordingFilter.COMPLETED to binding.btnDvrFilterCompleted,
+            DvrRecordingFilter.CONVERTIBLE_TS to binding.btnDvrFilterTs,
+            DvrRecordingFilter.PARTIAL to binding.btnDvrFilterPartial
+        )
+        pairs.forEach { (filter, button) ->
+            val selected = filter == activeDvrFilter
+            button.setBackgroundResource(
+                if (selected) R.drawable.bg_focus_button_primary else R.drawable.bg_focus_button
+            )
+            button.setTextColor(
+                ContextCompat.getColor(
+                    this,
+                    if (selected) R.color.white else R.color.tivi_text_secondary
+                )
+            )
+        }
+    }
+
+    private fun applyDvrFilterAndRender() {
+        val filtered = when (activeDvrFilter) {
+            DvrRecordingFilter.ALL -> latestRecordingsList
+            DvrRecordingFilter.COMPLETED -> latestRecordingsList.filter { it.status == RecordingStatus.COMPLETED }
+            DvrRecordingFilter.CONVERTIBLE_TS -> latestRecordingsList.filter {
+                !it.isMp4Container() && it.canExportToMp4()
+            }
+            DvrRecordingFilter.PARTIAL -> latestRecordingsList.filter {
+                it.status == RecordingStatus.PARTIAL || it.status == RecordingStatus.FAILED
+            }
+        }
+        dvrRecordingAdapter.submitList(filtered, latestRemuxProgress)
+        val empty = filtered.isEmpty()
+        binding.tvDvrEmpty.text = if (latestRecordingsList.isEmpty()) {
+            "暂无录制记录\n点击播放器上的录制圆点，或按遥控器录制键即可随时开始边录边看"
+        } else {
+            "当前筛选「${activeDvrFilter.label}」下暂无录像"
+        }
+        binding.tvDvrEmpty.visibility = if (empty) View.VISIBLE else View.GONE
+        binding.rvDvrRecordings.visibility = if (empty) View.GONE else View.VISIBLE
+    }
+
+    private fun toggleRecordCurrentChannel(resetOsdAfter: Boolean = false) {
+        if (!::streamRecorder.isInitialized) return
+        if (streamRecorder.isRecording()) {
+            streamRecorder.stopRecording()
+            if (resetOsdAfter) resetOsdTimeout()
+            return
+        }
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+        if (ch == null) {
+            showToast("当前没有正在播放的频道")
+            return
+        }
+        val settings = dvrStorageManager.getSettings()
+        val (curProg, _) = repository.getCurrentAndNextProgram(ch)
+        val nowMs = System.currentTimeMillis()
+        val plannedEndMs = when {
+            settings.defaultDurationMinutes > 0 -> nowMs + settings.defaultDurationMinutes * 60_000L
+            settings.defaultDurationMinutes == -1 && curProg != null && curProg.endMs > nowMs + 60_000L -> curProg.endMs
+            else -> 0L
+        }
+        val started = startRecordingChannel(
+            channel = ch,
+            programTitle = curProg?.title.orEmpty(),
+            plannedEndAtMs = plannedEndMs
+        )
+        if (started && resetOsdAfter) resetOsdTimeout()
+    }
+
+    private fun startRecordingChannel(
+        channel: Channel,
+        programTitle: String = "",
+        plannedEndAtMs: Long = 0L
+    ): Boolean {
+        val activeSrc = if (dualEngine.getCurrentChannel()?.id == channel.id) {
+            dualEngine.getActivePlayableStreamForRecording()
+        } else {
+            null
+        }
+        val resolvedTitle = programTitle.ifBlank {
+            repository.getCurrentAndNextProgram(channel).first?.title.orEmpty()
+        }
+        return streamRecorder.startRecording(
+            channel = channel,
+            activePlayableSource = activeSrc,
+            programTitle = resolvedTitle,
+            plannedEndAtMs = plannedEndAtMs
+        )
+    }
+
+    private fun showStartRecordingOptionsDialog(channel: Channel) {
+        val settings = dvrStorageManager.getSettings()
+        val (curProg, _) = repository.getCurrentAndNextProgram(channel)
+        val nowMs = System.currentTimeMillis()
+        val hasEpgEnd = curProg != null && curProg.endMs > nowMs + 60_000L
+        val labels = mutableListOf(
+            "立即开始（手动停止）",
+            "录制 30 分钟后自动停录",
+            "录制 60 分钟后自动停录",
+            "录制 120 分钟后自动停录"
+        )
+        val endTimes = mutableListOf(
+            0L,
+            nowMs + 30 * 60_000L,
+            nowMs + 60 * 60_000L,
+            nowMs + 120 * 60_000L
+        )
+        if (hasEpgEnd) {
+            labels.add("录至当前节目结束（${curProg.title}）")
+            endTimes.add(curProg.endMs)
+        }
+        labels.add("切换录制格式与高级设置（当前：${settings.format.displayName}）")
+        AlertDialog.Builder(this)
+            .setTitle("录制「${channel.name}」· ${settings.format.shortBadge}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < endTimes.size) {
+                    startRecordingChannel(
+                        channel = channel,
+                        programTitle = curProg?.title.orEmpty(),
+                        plannedEndAtMs = endTimes[which]
+                    )
+                } else {
+                    showDvrSettingsDialog()
+                }
+            }
+            .setNeutralButton("录制库 / 存储") { _, _ -> openDvrLibraryDialog() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showDvrSettingsDialog() {
+        val s = dvrStorageManager.getSettings()
+        val durLabel = when (s.defaultDurationMinutes) {
+            0 -> "手动停止"
+            -1 -> "当前 EPG 节目结束"
+            else -> "${s.defaultDurationMinutes} 分钟"
+        }
+        val items = arrayOf(
+            "录制格式：${s.format.displayName}",
+            "自动转 MP4 后保留原 TS：${if (s.keepOriginalAfterRemux) "开启（占双倍空间）" else "关闭（推荐省空间）"}",
+            "录制画质策略：${s.qualityPolicy.displayName}",
+            "断流自动续录：${s.reconnectPolicy.displayName}",
+            "默认定时时长：$durLabel",
+            "存储空间保护阈值：${s.minFreeSpaceMb} MB"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("高级录制设置")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showDvrFormatPickerDialog()
+                    1 -> {
+                        val updated = s.copy(keepOriginalAfterRemux = !s.keepOriginalAfterRemux)
+                        dvrStorageManager.saveSettings(updated)
+                        refreshDvrStorageUi()
+                        showToast(if (updated.keepOriginalAfterRemux) "转 MP4 后将保留原 TS" else "转 MP4 后自动清理原 TS 省空间")
+                        showDvrSettingsDialog()
+                    }
+                    2 -> showDvrQualityPickerDialog()
+                    3 -> showDvrReconnectPickerDialog()
+                    4 -> showDvrDefaultDurationPickerDialog()
+                    5 -> showDvrSpaceGuardPickerDialog()
+                }
+            }
+            .setNegativeButton("完成", null)
+            .show()
+    }
+
+    private fun showDvrFormatPickerDialog() {
+        val cur = dvrStorageManager.getSettings()
+        val formats = DvrRecordFormat.values()
+        val labels = formats.map { fmt ->
+            val mark = if (fmt == cur.format) "✓ " else ""
+            "$mark${fmt.displayName}\n    ${fmt.description}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择录制格式")
+            .setItems(labels) { _, which ->
+                val chosen = formats[which]
+                dvrStorageManager.saveSettings(cur.copy(format = chosen))
+                refreshDvrStorageUi()
+                showToast("已设置录制格式：${chosen.displayName}")
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showDvrQualityPickerDialog() {
+        val cur = dvrStorageManager.getSettings()
+        val policies = DvrQualityPolicy.values()
+        val labels = policies.map { p ->
+            val mark = if (p == cur.qualityPolicy) "✓ " else ""
+            "$mark${p.displayName}\n    ${p.description}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择录制画质策略")
+            .setItems(labels) { _, which ->
+                val chosen = policies[which]
+                dvrStorageManager.saveSettings(cur.copy(qualityPolicy = chosen))
+                showToast("已切换画质策略：${chosen.displayName}")
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showDvrReconnectPickerDialog() {
+        val cur = dvrStorageManager.getSettings()
+        val policies = DvrReconnectPolicy.values()
+        val labels = policies.map { p ->
+            val mark = if (p == cur.reconnectPolicy) "✓ " else ""
+            "$mark${p.displayName}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("断流自动续录策略")
+            .setItems(labels) { _, which ->
+                val chosen = policies[which]
+                dvrStorageManager.saveSettings(cur.copy(reconnectPolicy = chosen))
+                showToast("已设置续录策略：${chosen.displayName}")
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showDvrDefaultDurationPickerDialog() {
+        val cur = dvrStorageManager.getSettings()
+        val options = listOf(
+            0 to "手动停止（推荐）",
+            30 to "30 分钟",
+            60 to "60 分钟",
+            120 to "120 分钟",
+            -1 to "自动录至当前 EPG 节目结束"
+        )
+        val labels = options.map { (mins, text) ->
+            val mark = if (mins == cur.defaultDurationMinutes) "✓ " else ""
+            "$mark$text"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("一键录制默认时长")
+            .setItems(labels) { _, which ->
+                val (mins, text) = options[which]
+                dvrStorageManager.saveSettings(cur.copy(defaultDurationMinutes = mins))
+                showToast("默认录制时长：$text")
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showDvrSpaceGuardPickerDialog() {
+        val cur = dvrStorageManager.getSettings()
+        val options = listOf(100, 500, 1024)
+        val labels = options.map { mb ->
+            val mark = if (mb == cur.minFreeSpaceMb) "✓ " else ""
+            val txt = if (mb >= 1024) "${mb / 1024} GB" else "$mb MB"
+            "${mark}剩余低于 $txt 时自动安全停录"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("存储空间保护阈值")
+            .setItems(labels) { _, which ->
+                val mb = options[which]
+                dvrStorageManager.saveSettings(cur.copy(minFreeSpaceMb = mb))
+                showToast("已设置空间保护阈值：$mb MB")
+            }
+            .setNegativeButton("返回", null)
+            .show()
+    }
+
+    private fun showRecordingExportMenu(item: RecordingItem) {
+        val isSingleMp4 = item.isMp4Container() && item.extraPartUris.isEmpty()
+        val options = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (!isSingleMp4) {
+            options.add("无损秒转 MP4（替换原文件，省空间）")
+            actions.add {
+                showToast("开始无损封装为 MP4…")
+                streamRecorder.exportRecordingToMp4(item.id, replaceOriginal = true)
+            }
+            options.add("无损秒转 MP4（保留原 ${item.resolvedExtension().uppercase(Locale.US)} 备份）")
+            actions.add {
+                showToast("开始无损封装 MP4 并保留原文件…")
+                streamRecorder.exportRecordingToMp4(item.id, replaceOriginal = false)
+            }
+        }
+        options.add("导出 MP4 到系统影片库（Movies/TiviAutoPro）")
+        actions.add {
+            showToast("正在导出至系统影片库…")
+            streamRecorder.exportRecordingToSystemMovies(item.id)
+        }
+        options.add("另存 MP4 到指定位置（U盘 / SD卡 / 文件夹）")
+        actions.add {
+            pendingExportMp4RecordingId = item.id
+            val suggestedName = StreamRecorderMath.formatExportFileName(
+                channelName = item.channelName,
+                programTitle = item.programTitle,
+                startedAtMs = item.startedAtMs,
+                extension = "mp4"
+            )
+            runCatching { createMp4DocumentLauncher.launch(suggestedName) }
+                .onFailure {
+                    pendingExportMp4RecordingId = null
+                    showToast("当前系统不支持文件保存选择器")
+                }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("导出 MP4 · ${item.channelName}")
+            .setItems(options.toTypedArray()) { _, which -> actions[which]() }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun showRecordingActionsDialog(item: RecordingItem) {
+        val options = arrayOf(
+            "回放此录像",
+            "导出 / 无损秒转 MP4",
+            "重命名录像标题",
+            "查看文件详情",
+            "删除此录像"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(item.programTitle.ifBlank { item.channelName })
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> playSavedRecording(item)
+                    1 -> showRecordingExportMenu(item)
+                    2 -> showRenameRecordingDialog(item)
+                    3 -> showRecordingDetailsDialog(item)
+                    4 -> confirmDeleteRecording(item)
+                }
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun showRenameRecordingDialog(item: RecordingItem) {
+        val input = EditText(this).apply {
+            setText(item.programTitle)
+            hint = "输入节目标题或备注名称"
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("重命名录像")
+            .setView(input)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("保存") { _, _ ->
+                val ok = streamRecorder.renameRecording(item.id, input.text?.toString().orEmpty())
+                showToast(if (ok) "已更新录像名称" else "重命名失败")
+            }
+            .show()
+    }
+
+    private fun showRecordingDetailsDialog(item: RecordingItem) {
+        val fmtTime = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
+        val startStr = if (item.startedAtMs > 0L) fmtTime.format(Date(item.startedAtMs)) else "未知"
+        val details = buildString {
+            appendLine("频道：${item.channelName}")
+            if (item.programTitle.isNotBlank()) appendLine("标题：${item.programTitle}")
+            appendLine("容器格式：${item.displayFormatTag()}（${item.mimeType}）")
+            appendLine("录制时长：${StreamRecorderMath.formatDuration(item.durationSec)}")
+            appendLine("文件大小：${StreamRecorderMath.formatBytes(item.bytesWritten)}")
+            appendLine("开始时间：$startStr")
+            appendLine("存储位置：${item.storageLabel}")
+            appendLine("分片数：${item.extraPartUris.size + 1} 段（拼接 ${item.segmentsStitched} 次）")
+            appendLine("断流自动续录：${item.reconnectCount} 次")
+            if (item.lastExportNote.isNotBlank()) appendLine("导出记录：${item.lastExportNote}")
+            if (item.errorMessage.isNotBlank()) appendLine("状态备注：${item.errorMessage}")
+            append("路径：${item.filePathOrUri}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("录像详情")
+            .setMessage(details)
+            .setNeutralButton("导出 MP4") { _, _ -> showRecordingExportMenu(item) }
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    private fun handleRecBadgeClick() {
+        if (isRecordingPlaybackActive && lastActiveRecSnapshot == null) {
+            exitRecordingPlaybackToLive()
+            return
+        }
+        val active = lastActiveRecSnapshot
+        if (active == null) {
+            openDvrLibraryDialog()
+            return
+        }
+        val options = mutableListOf(
+            "停止录制「${active.channelName}」",
+            "打开录制库 / 格式与存储"
+        )
+        val viewingRecCh = dualEngine.getCurrentChannel()?.id == active.channelId && !isRecordingPlaybackActive
+        if (!viewingRecCh) {
+            options.add(0, "切回正在录制的频道（边录边看）")
+        }
+        if (isRecordingPlaybackActive) {
+            options.add("退出回放并返回直播")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("REC ${StreamRecorderMath.formatDuration(active.durationSec)} · ${active.formatLabel} · ${active.channelName}")
+            .setItems(options.toTypedArray()) { _, which ->
+                val picked = options[which]
+                when {
+                    picked.startsWith("切回正在录制") -> {
+                        val idx = allChannels.indexOfFirst { it.id == active.channelId }
+                        if (idx >= 0) playChannelAtIndex(idx)
+                    }
+                    picked.startsWith("停止录制") -> streamRecorder.stopRecording()
+                    picked.startsWith("打开录制库") -> openDvrLibraryDialog()
+                    picked.startsWith("退出回放") -> exitRecordingPlaybackToLive()
+                }
+            }
+            .setNegativeButton("继续观看", null)
+            .show()
+    }
+
+    private fun updateRecBadgeUi() {
+        if (isCurrentlyInPip()) {
+            binding.recStatusBadge.visibility = View.GONE
+            return
+        }
+        val active = lastActiveRecSnapshot
+        val iconRes = if (active != null) R.drawable.ic_dvr_stop else R.drawable.ic_dvr_record
+        binding.btnOsdRecord.setImageResource(iconRes)
+        binding.btnMobileRecord.setImageResource(iconRes)
+        binding.btnOsdRecord.contentDescription = if (active != null) "停止当前录制" else "即时录制当前频道（长按可选定时录制）"
+        binding.btnMobileRecord.contentDescription = if (active != null) "停止当前录制" else "即时录制当前频道"
+
+        if (active != null) {
+            val statusPrefix = if (active.status == RecordingStatus.RECONNECTING) "续录" else "REC"
+            val dur = StreamRecorderMath.formatDuration(active.durationSec)
+            val size = StreamRecorderMath.formatBytes(active.bytesWritten)
+            binding.tvRecStatusBadge.text = "$statusPrefix $dur · ${active.formatLabel} · $size"
+            binding.recStatusBadge.visibility = View.VISIBLE
+        } else if (isRecordingPlaybackActive) {
+            binding.tvRecStatusBadge.text = "回放录像 · 点此返回直播"
+            binding.recStatusBadge.visibility = View.VISIBLE
+        } else {
+            binding.recStatusBadge.visibility = View.GONE
+        }
+    }
+
+    private fun updateManageDvrUi() {
+        val active = lastActiveRecSnapshot
+        if (active != null) {
+            val dur = StreamRecorderMath.formatDuration(active.durationSec)
+            binding.btnManageRecord.text = "■ 停录 $dur"
+            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_focus_button_primary)
+        } else {
+            val fmt = if (::dvrStorageManager.isInitialized) dvrStorageManager.getSettings().format.shortBadge else "TS"
+            binding.btnManageRecord.text = "● 录制 ($fmt)"
+            binding.btnManageRecord.setBackgroundResource(R.drawable.bg_focus_button)
+        }
+    }
+
+    private fun updateDvrActiveBanner(snap: ActiveRecordingSnapshot?) {
+        if (snap == null) {
+            binding.dvrActiveBanner.visibility = View.GONE
+            return
+        }
+        val stateLabel = if (snap.status == RecordingStatus.RECONNECTING) "断流自动续录中" else "正在后台录制"
+        binding.tvDvrActiveTitle.text = "$stateLabel：${snap.channelName}（${snap.formatLabel}）"
+        val metaParts = buildList {
+            add(StreamRecorderMath.formatDuration(snap.durationSec))
+            add(StreamRecorderMath.formatBytes(snap.bytesWritten))
+            if (snap.reconnectCount > 0) add("已续录 ${snap.reconnectCount} 次")
+            if (snap.storageLabel.isNotBlank()) add(snap.storageLabel)
+        }
+        binding.tvDvrActiveMeta.text = metaParts.joinToString(" · ")
+        binding.dvrActiveBanner.visibility = View.VISIBLE
+    }
+
+    private fun openDvrLibraryDialog() {
+        if (isDvrOverlayVisible()) return
+        isDvrClosing = false
+        closeQrZoomImmediate()
+        if (isDrawerVisible()) closeDrawerImmediate()
+        if (isSourcePickerVisible()) closeSourcePickerImmediate()
+        refreshDvrStorageUi()
+        updateDvrFilterButtonsUi()
+        applyDvrFilterAndRender()
+        updateDvrActiveBanner(lastActiveRecSnapshot)
+        applyAdaptiveOverlaySizing()
+        binding.dvrOverlay.animate().cancel()
+        binding.dvrCard.animate().cancel()
+        binding.dvrOverlay.alpha = 0f
+        binding.dvrCard.scaleX = 0.94f
+        binding.dvrCard.scaleY = 0.94f
+        binding.dvrOverlay.visibility = View.VISIBLE
+        binding.dvrOverlay.animate().alpha(1f).setDuration(180L).setInterpolator(appleEaseOut).start()
+        binding.dvrCard.animate().scaleX(1f).scaleY(1f).setDuration(200L).setInterpolator(appleEaseOut).start()
+        if (isTvDevice()) binding.btnCloseDvr.post { binding.btnCloseDvr.requestFocus() }
+    }
+
+    private fun closeDvrLibraryDialog() {
+        if (!isDvrOverlayVisible() || isDvrClosing) return
+        isDvrClosing = true
+        binding.dvrOverlay.animate().cancel()
+        binding.dvrCard.animate().cancel()
+        binding.dvrCard.animate().alpha(0f).scaleX(0.95f).scaleY(0.95f).setDuration(150L).setInterpolator(appleEaseIn).start()
+        binding.dvrOverlay.animate().alpha(0f).setDuration(160L).setInterpolator(appleEaseIn).withEndAction {
+            isDvrClosing = false
+            binding.dvrOverlay.visibility = View.GONE
+            binding.dvrOverlay.alpha = 1f
+            binding.dvrCard.alpha = 1f
+            binding.dvrCard.scaleX = 1f
+            binding.dvrCard.scaleY = 1f
+        }.start()
+    }
+
+    private fun closeDvrLibraryImmediate() {
+        isDvrClosing = false
+        binding.dvrOverlay.animate().cancel()
+        binding.dvrCard.animate().cancel()
+        binding.dvrOverlay.visibility = View.GONE
+        binding.dvrOverlay.alpha = 1f
+        binding.dvrCard.alpha = 1f
+        binding.dvrCard.scaleX = 1f
+        binding.dvrCard.scaleY = 1f
+    }
+
+    private fun refreshDvrStorageUi() {
+        if (!::dvrStorageManager.isInitialized) return
+        val selected = dvrStorageManager.getSelectedStorage()
+        val settings = dvrStorageManager.getSettings()
+        val freeText = if (selected.freeBytes >= 0L) "（可用 ${StreamRecorderMath.formatBytes(selected.freeBytes)}）" else ""
+        binding.tvDvrStorageLabel.text = "存储：${selected.label}$freeText"
+        val totalUsed = latestRecordingsList.sumOf { it.bytesWritten }
+        val libStats = if (latestRecordingsList.isNotEmpty()) {
+            " · ${latestRecordingsList.size} 段 / ${StreamRecorderMath.formatBytes(totalUsed)}"
+        } else ""
+        binding.tvDvrFormatSummary.text = "格式：${settings.format.displayName}$libStats"
+        updateManageDvrUi()
+    }
+
+    private fun showDvrStoragePickerDialog() {
+        if (!::dvrStorageManager.isInitialized) return
+        val locations = dvrStorageManager.listStorageLocations()
+        val selected = dvrStorageManager.getSelectedStorage()
+        val labels = locations.map { loc ->
+            val mark = if (loc.id == selected.id) "✓ " else ""
+            val space = if (loc.freeBytes >= 0L) " · 可用 ${StreamRecorderMath.formatBytes(loc.freeBytes)}" else ""
+            val status = if (!loc.isAvailable) "（未挂载）" else ""
+            "$mark${loc.label}$space$status"
+        }.toMutableList()
+        labels.add("＋ 选择外接存储目录（SD卡 / U盘 / 文件夹）")
+
+        AlertDialog.Builder(this)
+            .setTitle("选择录制存储位置")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which == locations.size) {
+                    runCatching { openDvrTreeLauncher.launch(null) }
+                        .onFailure { showToast("当前系统不支持目录选择器") }
+                } else {
+                    val chosen = locations[which]
+                    if (!chosen.isAvailable) {
+                        showToast("该存储设备当前不可用")
+                    } else {
+                        dvrStorageManager.selectStorage(chosen.id)
+                        refreshDvrStorageUi()
+                        showToast("已切换录制存储至：${chosen.label}")
+                    }
+                }
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun playSavedRecording(item: RecordingItem) {
+        val rawUris = if (!item.isMp4Container() && item.exportedMp4Uri.isNotBlank()) {
+            listOf(item.exportedMp4Uri)
+        } else {
+            item.allPlayableUris()
+        }
+        val uris = rawUris.mapNotNull { raw ->
+            dvrStorageManager.toPlayableUri(raw)
+        }.ifEmpty {
+            item.allPlayableUris().mapNotNull { dvrStorageManager.toPlayableUri(it) }
+        }
+        if (uris.isEmpty()) {
+            showToast("录像文件不存在或已被移除")
+            return
+        }
+        val playMime = if (!item.isMp4Container() && item.exportedMp4Uri.isNotBlank()) "video/mp4" else item.mimeType
+        lastLiveChannelIdBeforePlayback = dualEngine.getCurrentChannel()?.id ?: allChannels.getOrNull(currentChannelIndex)?.id
+        isRecordingPlaybackActive = true
+        closeDvrLibraryImmediate()
+        dualEngine.playLocalRecording(uris, playMime)
+        updateMobilePlayPauseIcon(false)
+        updateRecBadgeUi()
+        showToast("正在回放：${item.channelName}（按返回键回到直播）")
+    }
+
+    private fun exitRecordingPlaybackToLive() {
+        isRecordingPlaybackActive = false
+        val targetId = lastLiveChannelIdBeforePlayback
+        val idx = targetId?.let { id -> allChannels.indexOfFirst { it.id == id }.takeIf { it >= 0 } } ?: currentChannelIndex
+        if (allChannels.isNotEmpty()) {
+            playChannelAtIndex(idx.coerceIn(0, allChannels.lastIndex))
+            showToast("已返回直播")
+        } else {
+            updateRecBadgeUi()
+        }
+    }
+
+    private fun confirmDeleteRecording(item: RecordingItem) {
+        AlertDialog.Builder(this)
+            .setTitle("删除这段录像？")
+            .setMessage("${item.channelName} · ${item.displayFormatTag()} · ${StreamRecorderMath.formatDuration(item.durationSec)} · ${StreamRecorderMath.formatBytes(item.bytesWritten)}")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                val ok = streamRecorder.deleteRecording(item.id)
+                showToast(if (ok) "已删除录像并释放空间" else "当前无法删除此录像")
+            }
+            .show()
+    }
+
+    private fun extractSafFolderLabel(treeUri: Uri): String {
+        val docId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull().orEmpty()
+        val tail = docId.substringAfterLast('/').substringAfterLast(':').trim()
+        return if (tail.isNotBlank()) "外接目录 ($tail)" else "自定义外接存储"
     }
 
     private fun enableImmersiveMode() {

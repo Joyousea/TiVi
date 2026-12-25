@@ -316,6 +316,47 @@ class DualEngineManager(
 
     fun getCurrentEngineType(): EngineType = currentEngineType
 
+    /**
+     * Returns the currently active direct stream (including resolved YouTube HLS or sniffed web streams
+     * with their exact User-Agent/Referer headers) so DVR recording starts immediately without re-sniffing.
+     */
+    fun getActivePlayableStreamForRecording(): StreamSource? {
+        val sniffed = activeTakeoverSniffedUrl?.takeIf { it.isNotBlank() }
+        if (sniffed != null) {
+            val ua = activeTakeoverHeaders.entries.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
+            val ref = activeTakeoverHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
+            return StreamSource(
+                url = sniffed,
+                engine = EngineType.EXO,
+                userAgent = ua,
+                referer = ref,
+                label = "当前直连"
+            )
+        }
+        return currentChannel?.sources?.getOrNull(currentSourceIndex)
+    }
+
+    /**
+     * Plays a saved DVR recording (single file or stitched multi-part URIs) directly in ExoPlayer.
+     * Does not disturb any ongoing background recording.
+     */
+    fun playLocalRecording(uris: List<Uri>, mimeType: String?) {
+        runOnMainImmediate {
+            if (uris.isEmpty()) return@runOnMainImmediate
+            val sessionId = sessionCounter.incrementAndGet()
+            currentSessionId = sessionId
+            clearTakeoverState()
+            pausedByFocusLoss = false
+            userPaused = false
+            currentEngineType = EngineType.EXO
+            requestAudioFocus()
+            silenceAndStopBothEngines(pauseWebEngine = true, clearWebBlank = true, preserveExoSurface = false)
+            exoController.setVolume(1.0f)
+            exoController.playLocalUris(sessionId, uris, mimeType)
+            listener.onLoadingChanged(true)
+        }
+    }
+
     fun cycleResizeMode(): String {
         val label = exoController.cycleResizeMode()
         webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
@@ -359,6 +400,10 @@ class DualEngineManager(
     fun getDecoderModeLabel(): String = exoController.getDecoderModeLabel()
 
     fun getShortDecoderLabel(): String = exoController.getShortDecoderLabel()
+
+    fun isFfmpegAudioAvailable(): Boolean = exoController.isFfmpegAudioAvailable()
+
+    fun getAudioExtensionLabel(): String = exoController.getAudioExtensionLabel()
 
     fun cycleWebRenderMode(): String = webController.cycleWebRenderMode()
 
