@@ -83,11 +83,11 @@ dependencies {
   implementation("androidx.recyclerview:recyclerview:1.3.2")
   implementation("androidx.cardview:cardview:1.0.0")
 
-  implementation("androidx.media3:media3-exoplayer:1.5.0")
-  implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
-  implementation("androidx.media3:media3-ui:1.5.0")
-  implementation("androidx.media3:media3-datasource-okhttp:1.5.0")
-  implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+  implementation("androidx.media3:media3-exoplayer:1.9.0")
+  implementation("androidx.media3:media3-exoplayer-hls:1.9.0")
+  implementation("androidx.media3:media3-ui:1.9.0")
+  implementation("androidx.media3:media3-datasource-okhttp:1.9.0")
+  implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.9.0+1")
 
   implementation("org.nanohttpd:nanohttpd:2.3.1")
   implementation("com.google.zxing:core:3.5.3")
