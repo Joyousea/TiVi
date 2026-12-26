@@ -588,8 +588,9 @@ class DualEngineManager(
                         return
                     }
                     listener.onOsdNotice("正在解析 YouTube 直播流…")
+                    val effHeight = getEffectiveYouTubeQuality().maxHeight
                     youtubeResolveJob = scope.launch {
-                        val resolved = youtubeResolver.resolve(source.url)
+                        val resolved = youtubeResolver.resolve(source.url, maxHeight = effHeight)
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
@@ -599,7 +600,8 @@ class DualEngineManager(
                                     sessionId = sessionId,
                                     source = source,
                                     enableStreamSniffing = false,
-                                    ignoredUrls = ignored
+                                    ignoredUrls = ignored,
+                                    preferredUaMode = WebViewController.UserAgentMode.MOBILE
                                 )
                                 return@runOnMainImmediate
                             }
@@ -613,7 +615,12 @@ class DualEngineManager(
                     sessionId = sessionId,
                     source = source,
                     enableStreamSniffing = autoNativeTakeoverEnabled && !webController.isRawMode,
-                    ignoredUrls = ignored
+                    ignoredUrls = ignored,
+                    preferredUaMode = if (YouTubeStreamResolver.isYouTubeUrl(source.url)) {
+                        WebViewController.UserAgentMode.MOBILE
+                    } else {
+                        WebViewController.UserAgentMode.DESKTOP
+                    }
                 )
             }
         }
@@ -626,19 +633,26 @@ class DualEngineManager(
         source: StreamSource,
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
-        // Ordered to match real Android Chromium Client Hints (Sec-CH-UA-Platform: "Android") and avoid bot walls:
-        // 1) Mobile m.youtube.com/watch (real aligned mobile UA with '; wv' stripped — matches Sec-CH-UA 100%, lightweight DOM)
-        // 2) youtube-nocookie.com/embed (strict-origin-when-cross-origin bypass with aligned mobile UA if watch page hits login wall)
-        // 3) Desktop www.youtube.com/watch (last resort when both mobile watch & embed fail)
+        // Ordered to match real Android Chromium Client Hints (Sec-CH-UA-Platform: "Android") and preserve cookies:
+        // 1) Mobile m.youtube.com/watch (real aligned mobile UA with '; wv' stripped, full cookies & quality control)
+        // 2) First-party www.youtube.com/embed (preserves real youtube.com cookies, strict-origin-when-cross-origin)
+        // 3) Privacy-enhanced youtube-nocookie.com/embed (bypass when watch/first-party embed hit login walls)
+        // 4) Standard www.youtube.com/watch with aligned mobile UA (last resort, avoids Windows UA mismatch)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
         pendingYoutubeFallbackQueue.addLast(
             YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
         )
-        val embedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId)
-        if (embedHtml.isNotBlank()) {
+        val firstPartyEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = false)
+        if (firstPartyEmbedHtml.isNotBlank()) {
             pendingYoutubeFallbackQueue.addLast(
-                YouTubeFallbackStage.EmbedHtml(resolved.videoId, embedHtml, source)
+                YouTubeFallbackStage.EmbedHtml(resolved.videoId, firstPartyEmbedHtml, source, useNoCookie = false)
+            )
+        }
+        val noCookieEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = true)
+        if (noCookieEmbedHtml.isNotBlank()) {
+            pendingYoutubeFallbackQueue.addLast(
+                YouTubeFallbackStage.EmbedHtml(resolved.videoId, noCookieEmbedHtml, source, useNoCookie = true)
             )
         }
         pendingYoutubeFallbackQueue.addLast(
@@ -696,12 +710,18 @@ class DualEngineManager(
         listener.onLoadingChanged(true)
         when (next) {
             is YouTubeFallbackStage.EmbedHtml -> {
-                if (showNotice) listener.onOsdNotice("尝试无痕嵌入播放")
+                val label = if (next.useNoCookie) "尝试无痕嵌入播放" else "尝试内嵌播放器播放"
+                if (showNotice) listener.onOsdNotice(label)
+                val embedUrl = if (next.useNoCookie) {
+                    YouTubeStreamResolver.buildEmbedUrl(next.videoId)
+                } else {
+                    "https://www.youtube.com/embed/${next.videoId}?autoplay=1&playsinline=1&rel=0"
+                }
                 webController.loadHtmlWithBaseUrl(
                     sessionId = targetSessionId,
                     baseUrl = "https://www.youtube.com/",
                     html = next.html,
-                    source = next.source.copy(url = YouTubeStreamResolver.buildEmbedUrl(next.videoId)),
+                    source = next.source.copy(url = embedUrl),
                     preferredUaMode = WebViewController.UserAgentMode.MOBILE
                 )
             }
@@ -722,7 +742,7 @@ class DualEngineManager(
                     source = next.source.copy(url = next.watchUrl, referer = ""),
                     enableStreamSniffing = false,
                     ignoredUrls = emptySet(),
-                    preferredUaMode = WebViewController.UserAgentMode.DESKTOP
+                    preferredUaMode = WebViewController.UserAgentMode.MOBILE
                 )
             }
         }
@@ -1019,7 +1039,12 @@ class DualEngineManager(
     }
 
     private sealed class YouTubeFallbackStage {
-        data class EmbedHtml(val videoId: String, val html: String, val source: StreamSource) : YouTubeFallbackStage()
+        data class EmbedHtml(
+            val videoId: String,
+            val html: String,
+            val source: StreamSource,
+            val useNoCookie: Boolean = true
+        ) : YouTubeFallbackStage()
         data class MobileWatch(val mobileWatchUrl: String, val source: StreamSource) : YouTubeFallbackStage()
         data class DesktopWatch(val watchUrl: String, val source: StreamSource) : YouTubeFallbackStage()
     }

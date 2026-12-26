@@ -160,7 +160,7 @@ class WebViewController(
                     val uri = request.url
                     if (uri != null) {
                         if (!isRawMode && !isEmbeddedHtmlMode) {
-                            val blockStatus = getBlockedResourceResponse(uri)
+                            val blockStatus = getBlockedResourceResponse(uri, currentUrl)
                             if (blockStatus != null) return blockStatus
                         }
                         if (sniffingEnabled && !isRawMode) {
@@ -183,6 +183,11 @@ class WebViewController(
                 super.onPageStarted(view, url, favicon)
                 val targetUrl = url.orEmpty()
                 if (targetUrl != ABOUT_BLANK) {
+                    if (!isRawMode && YouTubeStreamResolver.isYouTubeSignInRedirect(targetUrl)) {
+                        cancelPageTimeout()
+                        callbacks.onStreamError(activeSessionId, "YouTube 需验证登录（当前网络受限）")
+                        return
+                    }
                     awaitingPageStart = false
                     callbacks.onLoadingStateChanged(activeSessionId, true)
                 }
@@ -794,7 +799,7 @@ class WebViewController(
         }
         private const val JS_BRIDGE_NAME = "TiviAutoBridge"
         const val PAGE_LOAD_TIMEOUT_MS = 10_500L
-        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 15_000L
+        const val YOUTUBE_PAGE_LOAD_TIMEOUT_MS = 20_000L
         const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val MOBILE_CHROME_UA =
@@ -845,7 +850,7 @@ class WebViewController(
         )
         private val AD_OR_SEGMENT_PATH_REGEX = Regex("""(?:^|[/_\-.])(ads?|adv|advert|adserver|adservice|adsystem|adslot|adunit|adurl|preroll|midroll|postroll|commercial|guanggao|beacon|telemetry|tracking|tracker|vast|vpaid|splash|promo|stats?|log)(?:$|[/_\-.])""", RegexOption.IGNORE_CASE)
 
-        private fun getBlockedResourceResponse(uri: Uri): WebResourceResponse? {
+        private fun getBlockedResourceResponse(uri: Uri, activePageUrl: String = ""): WebResourceResponse? {
             val scheme = uri.scheme?.lowercase().orEmpty()
             if (scheme != "http" && scheme != "https") return null
             val path = uri.path?.lowercase().orEmpty()
@@ -856,10 +861,19 @@ class WebViewController(
                 // Return safe empty 200 response; Chromium WebView can stall/error on 204 responses carrying an InputStream
                 return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }
-            if (AD_HOST_KEYWORDS.any { host.contains(it) }) {
+            if (shouldBlockAdHost(activePageUrl, host)) {
                 return WebResourceResponse("text/plain", "UTF-8", ByteArrayInputStream(ByteArray(0)))
             }
             return null
+        }
+
+        /** Never block Google ad/measurement domains inside YouTube pages so anti-bot checks stay clean. */
+        fun shouldBlockAdHost(activePageUrl: String, host: String): Boolean {
+            if (activePageUrl.isNotBlank() && YouTubeStreamResolver.isYouTubeUrl(activePageUrl)) {
+                return false
+            }
+            val lowerHost = host.lowercase()
+            return AD_HOST_KEYWORDS.any { lowerHost.contains(it) }
         }
 
         fun isAbortedNavigationError(description: String): Boolean {

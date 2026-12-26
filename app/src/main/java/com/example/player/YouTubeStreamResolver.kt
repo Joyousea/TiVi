@@ -153,7 +153,7 @@ class YouTubeStreamResolver(
         runCatching { resolve(trimmed) }
     }
 
-    suspend fun resolve(rawUrl: String): ResolvedYouTube? = withContext(Dispatchers.IO) {
+    suspend fun resolve(rawUrl: String, maxHeight: Int = 1080): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val original = rawUrl.trim()
         val normalized = normalizeYouTubeUrl(original)
         if (!isYouTubeUrl(normalized)) return@withContext null
@@ -170,7 +170,7 @@ class YouTubeStreamResolver(
             ParsedVideo(directId, isLive = looksLive, source = "direct")
         } ?: resolveChannelVideo(normalized) ?: return@withContext null
 
-        val inner = tryFetchInnerTubeStream(parsed.videoId, parsed.isLive)
+        val inner = tryFetchInnerTubeStream(parsed.videoId, parsed.isLive, maxHeight)
         val result = ResolvedYouTube(
             videoId = parsed.videoId,
             hlsManifestUrl = inner.streamUrl,
@@ -326,7 +326,14 @@ class YouTubeStreamResolver(
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
         if (cookie.isNotBlank()) {
-            reqBuilder.header("Cookie", cookie)
+            val withConsent = if (cookie.contains("CONSENT=", ignoreCase = true)) {
+                cookie
+            } else {
+                "$cookie; CONSENT=YES+cb"
+            }
+            reqBuilder.header("Cookie", withConsent)
+        } else {
+            reqBuilder.header("Cookie", "CONSENT=YES+cb")
         }
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) return@use null
@@ -352,7 +359,11 @@ class YouTubeStreamResolver(
         val loginRequired: Boolean = false
     )
 
-    private fun tryFetchInnerTubeStream(videoId: String, preferLive: Boolean): InnerTubeAttemptResult {
+    private fun tryFetchInnerTubeStream(
+        videoId: String,
+        preferLive: Boolean,
+        maxHeight: Int = 1080
+    ): InnerTubeAttemptResult {
         val now = System.currentTimeMillis()
         val cookie = readYouTubeCookie()
         val sapisid = extractSapisidFromCookie(cookie)
@@ -384,12 +395,12 @@ class YouTubeStreamResolver(
                 videoId = videoId,
                 spec = client,
                 preferLive = preferLive,
+                maxHeight = maxHeight,
                 visitorData = visitorData,
                 cookieHeader = if (allowCookies) cookie else "",
                 sapisid = if (allowCookies) sapisid else null
             )
             if (!resp.streamUrl.isNullOrBlank()) {
-                clientCooldownUntilMs.remove(client.clientName)
                 val streamHeaders = buildMap {
                     put("User-Agent", client.userAgent)
                     // Native mobile/VR/VisionOS clients do NOT send youtube.com Referer to googlevideo CDN.
@@ -401,13 +412,24 @@ class YouTubeStreamResolver(
                         put("Cookie", cookie)
                     }
                 }
-                return InnerTubeAttemptResult(
-                    streamUrl = resp.streamUrl,
-                    userAgent = client.userAgent,
-                    streamHeaders = streamHeaders,
-                    requiresLogin = false,
-                    clientName = client.clientName
-                )
+                val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
+                    resp.streamUrl.contains(".m3u8", true)
+                val probeOk = shouldAcceptProbedStream(resp.streamUrl, streamHeaders, isHls)
+                if (probeOk) {
+                    clientCooldownUntilMs.remove(client.clientName)
+                    return InnerTubeAttemptResult(
+                        streamUrl = resp.streamUrl,
+                        userAgent = client.userAgent,
+                        streamHeaders = streamHeaders,
+                        requiresLogin = false,
+                        clientName = client.clientName
+                    )
+                } else {
+                    if (!hasAuth) {
+                        clientCooldownUntilMs[client.clientName] = now + CLIENT_COOLDOWN_MS
+                    }
+                    continue
+                }
             }
             if (resp.loginRequired) {
                 loginRequiredHits += 1
@@ -421,10 +443,44 @@ class YouTubeStreamResolver(
         )
     }
 
+    /**
+     * Lightweight reachability & format probe so ExoPlayer never receives a dead 403/HTML
+     * googlevideo URL generated without a valid PO token.
+     */
+    private fun shouldAcceptProbedStream(
+        streamUrl: String,
+        headers: Map<String, String>,
+        isHls: Boolean
+    ): Boolean = runCatching {
+        val reqBuilder = Request.Builder().url(streamUrl).get()
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        if (!isHls) {
+            reqBuilder.header("Range", "bytes=0-63")
+        }
+        probeClient.newCall(reqBuilder.build()).execute().use { response ->
+            val code = response.code
+            if (code !in 200..299) return@use false
+            val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
+            val body = response.body ?: return@use false
+            val source = body.source()
+            source.request(64)
+            val headBytes = minOf(source.buffer.size, 64L)
+            if (headBytes <= 0L) return@use false
+            val head = source.buffer.readUtf8(headBytes).trimStart()
+            if (isHls) {
+                head.startsWith("#EXTM3U")
+            } else {
+                val isHtml = contentType.contains("text/html") || head.startsWith("<")
+                !isHtml && (contentType.startsWith("video/") || contentType.contains("octet-stream") || code == 206)
+            }
+        }
+    }.getOrDefault(false)
+
     private fun requestInnerTubePlayer(
         videoId: String,
         spec: InnerTubeClientSpec,
         preferLive: Boolean,
+        maxHeight: Int,
         visitorData: String,
         cookieHeader: String,
         sapisid: String?
@@ -500,7 +556,14 @@ class YouTubeStreamResolver(
             val text = response.body?.string().orEmpty()
             if (text.isBlank()) return@use SingleClientResponse()
 
-            val stream = extractBestStreamUrlFromInnerTubeJson(text, preferLive)
+            val candidateStream = extractBestStreamUrlFromInnerTubeJson(text, preferLive, maxHeight)
+            val stream = if (!candidateStream.isNullOrBlank() &&
+                shouldPreferStreamForExo(candidateStream, text, preferLive)
+            ) {
+                candidateStream
+            } else {
+                null
+            }
             val root = runCatching { JSONObject(text) }.getOrNull()
             val status = root?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             val reason = root?.optJSONObject("playabilityStatus")?.optString("reason").orEmpty()
@@ -535,10 +598,19 @@ class YouTubeStreamResolver(
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
         private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
         private const val CLIENT_COOLDOWN_MS = 5L * 60L * 1000L
-        private const val INNERTUBE_TOTAL_BUDGET_MS = 4_200L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 5_500L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val probeClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(1500, TimeUnit.MILLISECONDS)
+                .readTimeout(1800, TimeUnit.MILLISECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
 
         /**
          * Avoid sending anonymous WebView cookies (YSC/VISITOR_INFO1_LIVE/PREF) to native
@@ -549,6 +621,36 @@ class YouTubeStreamResolver(
             isWebOrEmbedded: Boolean,
             hasAuth: Boolean
         ): Boolean = sendCookies && (isWebOrEmbedded || hasAuth)
+
+        /** Detects redirects to Google/YouTube sign-in pages so fallback advances immediately. */
+        fun isYouTubeSignInRedirect(url: String): Boolean {
+            val lower = url.trim().lowercase(Locale.ROOT)
+            return lower.contains("accounts.google.com/") &&
+                (lower.contains("/servicelogin") || lower.contains("/signin") || lower.contains("/v3/signin") || lower.contains("youtube"))
+        }
+
+        /**
+         * For VODs, avoid hijacking WebView HD playback with a blurry 360p-only progressive MP4.
+         * Live HLS manifests and >= 480p progressive streams are always preferred for ExoPlayer.
+         */
+        fun shouldPreferStreamForExo(streamUrl: String, jsonText: String, preferLive: Boolean): Boolean {
+            if (preferLive || streamUrl.contains("manifest.googlevideo.com", true) || streamUrl.contains(".m3u8", true)) {
+                return true
+            }
+            return runCatching {
+                val root = JSONObject(jsonText)
+                val formats = root.optJSONObject("streamingData")?.optJSONArray("formats") ?: return@runCatching true
+                var maxMatchedHeight = 0
+                for (i in 0 until formats.length()) {
+                    val f = formats.optJSONObject(i) ?: continue
+                    if (f.optString("url").trim() == streamUrl.trim()) {
+                        maxMatchedHeight = f.optInt("height", 0)
+                        break
+                    }
+                }
+                maxMatchedHeight == 0 || maxMatchedHeight >= 480
+            }.getOrDefault(true)
+        }
 
         private val VIDEO_ID_REGEX = Regex("""^[a-zA-Z0-9_-]{11}$""")
         private val WATCH_PARAM_V_REGEX = Regex("""[?&]v=([a-zA-Z0-9_-]{11})""")
@@ -606,21 +708,7 @@ class YouTubeStreamResolver(
         private val TRACKING_QUERY_KEYS = setOf("si", "feature", "pp", "fbclid", "utm_source", "utm_medium", "utm_campaign")
 
         private val INNERTUBE_CLIENTS = listOf(
-            // IOS first: returns clean HLS manifests with reliable H.264 variants for smooth ExoPlayer decoding
-            InnerTubeClientSpec(
-                clientName = "IOS",
-                clientId = "5",
-                clientVersion = "20.10.4",
-                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
-                isWebOrEmbedded = false,
-                sendCookies = true,
-                extraFields = mapOf(
-                    "deviceMake" to "Apple",
-                    "deviceModel" to "iPhone16,2",
-                    "osName" to "iPhone",
-                    "osVersion" to "18.3.2.22D82"
-                )
-            ),
+            // ANDROID_VR first: most reliable PO-token-free client for both live HLS and HD streams
             InnerTubeClientSpec(
                 clientName = "ANDROID_VR",
                 clientId = "28",
@@ -636,17 +724,19 @@ class YouTubeStreamResolver(
                     "androidSdkVersion" to 32
                 )
             ),
+            // IOS second: returns clean HLS manifests with reliable H.264 variants for live broadcasts
             InnerTubeClientSpec(
-                clientName = "ANDROID",
-                clientId = "3",
-                clientVersion = "20.10.38",
-                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                clientName = "IOS",
+                clientId = "5",
+                clientVersion = "20.10.4",
+                userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
                 isWebOrEmbedded = false,
                 sendCookies = true,
                 extraFields = mapOf(
-                    "androidSdkVersion" to 34,
-                    "osName" to "Android",
-                    "osVersion" to "14"
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "osName" to "iPhone",
+                    "osVersion" to "18.3.2.22D82"
                 )
             ),
             InnerTubeClientSpec(
@@ -654,16 +744,6 @@ class YouTubeStreamResolver(
                 clientId = "85",
                 clientVersion = "2.0",
                 userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.0 TV Safari/538.1",
-                isWebOrEmbedded = true,
-                requiresEmbedContext = true,
-                sendCookies = true,
-                extraFields = mapOf("clientScreen" to "EMBED")
-            ),
-            InnerTubeClientSpec(
-                clientName = "WEB_EMBEDDED_PLAYER",
-                clientId = "56",
-                clientVersion = "1.20250312.01.00",
-                userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
                 isWebOrEmbedded = true,
                 requiresEmbedContext = true,
                 sendCookies = true,
@@ -683,6 +763,29 @@ class YouTubeStreamResolver(
                     "osVersion" to "2.0",
                     "clientScreen" to "WATCH"
                 )
+            ),
+            InnerTubeClientSpec(
+                clientName = "ANDROID",
+                clientId = "3",
+                clientVersion = "20.10.38",
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip",
+                isWebOrEmbedded = false,
+                sendCookies = true,
+                extraFields = mapOf(
+                    "androidSdkVersion" to 34,
+                    "osName" to "Android",
+                    "osVersion" to "14"
+                )
+            ),
+            InnerTubeClientSpec(
+                clientName = "WEB_EMBEDDED_PLAYER",
+                clientId = "56",
+                clientVersion = "1.20250312.01.00",
+                userAgent = ExoPlayerController.DEFAULT_BROWSER_UA,
+                isWebOrEmbedded = true,
+                requiresEmbedContext = true,
+                sendCookies = true,
+                extraFields = mapOf("clientScreen" to "EMBED")
             )
         )
 
@@ -695,9 +798,9 @@ class YouTubeStreamResolver(
                 .dispatcher(dispatcher)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-                .connectTimeout(1800, TimeUnit.MILLISECONDS)
-                .readTimeout(2600, TimeUnit.MILLISECONDS)
-                .writeTimeout(1800, TimeUnit.MILLISECONDS)
+                .connectTimeout(2500, TimeUnit.MILLISECONDS)
+                .readTimeout(3500, TimeUnit.MILLISECONDS)
+                .writeTimeout(2500, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
@@ -1302,14 +1405,20 @@ class YouTubeStreamResolver(
         }
 
         /**
-         * Wraps youtube-nocookie.com/embed/{videoId} inside a proper HTTPS document with
-         * referrerpolicy="strict-origin-when-cross-origin" for WebView.loadDataWithBaseURL(),
-         * preventing YouTube Error 153 ("Video player configuration error") on real devices.
+         * Wraps youtube.com/embed or youtube-nocookie.com/embed inside a proper HTTPS document
+         * with referrerpolicy="strict-origin-when-cross-origin" for WebView.loadDataWithBaseURL(),
+         * preventing YouTube Error 153 and ensuring real IFrame API play/error events are detected
+         * instead of blindly dismissing the loader over a "Sign in" screen.
          */
-        fun buildEmbedHtmlWrapper(videoId: String, refererOrigin: String = "https://www.youtube.com"): String {
+        fun buildEmbedHtmlWrapper(
+            videoId: String,
+            refererOrigin: String = "https://www.youtube.com",
+            useNoCookie: Boolean = true
+        ): String {
             val safeId = videoId.trim().takeIf { VIDEO_ID_REGEX.matches(it) } ?: return ""
             val safeOrigin = URLEncoder.encode(refererOrigin.trimEnd('/'), "UTF-8")
-            val src = "https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&origin=$safeOrigin"
+            val host = if (useNoCookie) "www.youtube-nocookie.com" else "www.youtube.com"
+            val src = "https://$host/embed/$safeId?autoplay=1&playsinline=1&enablejsapi=1&rel=0&modestbranding=1&iv_load_policy=3&origin=$safeOrigin"
             return """
                 <!DOCTYPE html>
                 <html>
@@ -1331,27 +1440,48 @@ class YouTubeStreamResolver(
                   <script>
                     (function(){
                       var notified = false;
+                      var errored = false;
+                      var listenTimer = null;
+                      var listenTries = 0;
+                      function stopListen(){
+                        if(listenTimer){ clearInterval(listenTimer); listenTimer = null; }
+                      }
                       function notify(){
-                        if(notified) return;
+                        if(notified || errored) return;
                         notified = true;
+                        stopListen();
                         if(window.TiviAutoBridge && typeof window.TiviAutoBridge.onVideoDetected === 'function'){
                           window.TiviAutoBridge.onVideoDetected();
                         }
+                      }
+                      function reportError(msg){
+                        if(notified || errored) return;
+                        errored = true;
+                        stopListen();
+                        if(window.TiviAutoBridge && typeof window.TiviAutoBridge.onStreamError === 'function'){
+                          window.TiviAutoBridge.onStreamError(msg);
+                        }
+                      }
+                      function sendHandshake(f){
+                        try {
+                          f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}), '*');
+                          f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
+                        } catch(e){}
                       }
                       window.addEventListener('message', function(ev){
                         try {
                           var d = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
                           if(!d) return;
-                          if(d.event === 'onError' && window.TiviAutoBridge && typeof window.TiviAutoBridge.onStreamError === 'function'){
+                          if(d.event === 'onError'){
                             var code = d.info;
                             if(code === 101 || code === 150 || code === 152 || code === 153){
-                              window.TiviAutoBridge.onStreamError('YouTube 禁止嵌入播放 (' + code + ')');
+                              reportError('YouTube 禁止嵌入播放 (' + code + ')');
                             } else {
-                              window.TiviAutoBridge.onStreamError('YouTube 嵌入受限 (' + code + ')');
+                              reportError('YouTube 嵌入受限 (' + code + ')');
                             }
                           } else if(d.event === 'onStateChange' && (d.info === 1 || d.info === 3)){
                             notify();
-                          } else if(d.event === 'infoDelivery' && d.info && d.info.playerState === 1){
+                          } else if(d.event === 'infoDelivery' && d.info && (d.info.playerState === 1 || d.info.playerState === 3)){
                             notify();
                           }
                         } catch(e){}
@@ -1359,13 +1489,19 @@ class YouTubeStreamResolver(
                       var f = document.getElementById('yt_embed');
                       if(f){
                         f.addEventListener('load', function(){
-                          try {
-                            f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1}), '*');
-                            f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
-                          } catch(e){}
-                          setTimeout(notify, 6500);
+                          sendHandshake(f);
+                          listenTimer = setInterval(function(){
+                            listenTries++;
+                            if(notified || errored || listenTries > 12){ stopListen(); return; }
+                            sendHandshake(f);
+                          }, 700);
                         });
                       }
+                      setTimeout(function(){
+                        if(!notified && !errored){
+                          reportError('YouTube 嵌入页未响应，正在切换线路');
+                        }
+                      }, 10500);
                     })();
                   </script>
                 </body>

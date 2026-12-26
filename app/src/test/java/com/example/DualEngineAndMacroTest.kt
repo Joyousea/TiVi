@@ -636,7 +636,24 @@ class DualEngineAndMacroTest {
         val embedHtml = yt.buildEmbedHtmlWrapper("gCNeDWCI0vo")
         assertTrue(embedHtml.contains("youtube-nocookie.com/embed/gCNeDWCI0vo"))
         assertTrue(embedHtml.contains("strict-origin-when-cross-origin"))
+        assertTrue(embedHtml.contains("channel:'widget'"))
+        assertFalse(embedHtml.contains("setTimeout(notify, 6500)"))
+        val firstPartyEmbed = yt.buildEmbedHtmlWrapper("gCNeDWCI0vo", useNoCookie = false)
+        assertTrue(firstPartyEmbed.contains("www.youtube.com/embed/gCNeDWCI0vo"))
         assertEquals("", yt.buildEmbedHtmlWrapper("invalid"))
+
+        assertTrue(yt.isYouTubeSignInRedirect("https://accounts.google.com/ServiceLogin?continue=https://m.youtube.com/"))
+        assertTrue(yt.isYouTubeSignInRedirect("https://accounts.google.com/v3/signin/identifier?service=youtube"))
+        assertFalse(yt.isYouTubeSignInRedirect("https://m.youtube.com/watch?v=gCNeDWCI0vo"))
+
+        assertFalse(WebViewController.shouldBlockAdHost("https://m.youtube.com/watch?v=gCNeDWCI0vo", "googleads.g.doubleclick.net"))
+        assertTrue(WebViewController.shouldBlockAdHost("https://example.com/live", "googleads.g.doubleclick.net"))
+
+        val lowVodJson = """{"streamingData":{"formats":[{"height":360,"url":"https://rr1.googlevideo.com/360.mp4"}]}}"""
+        val hdVodJson = """{"streamingData":{"formats":[{"height":720,"url":"https://rr1.googlevideo.com/720.mp4"}]}}"""
+        assertFalse(yt.shouldPreferStreamForExo("https://rr1.googlevideo.com/360.mp4", lowVodJson, preferLive = false))
+        assertTrue(yt.shouldPreferStreamForExo("https://rr1.googlevideo.com/720.mp4", hdVodJson, preferLive = false))
+        assertTrue(yt.shouldPreferStreamForExo("https://manifest.googlevideo.com/api/manifest/hls_variant/x.m3u8", lowVodJson, preferLive = true))
 
         val rawWvUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/134.0.6998.135 Mobile Safari/537.36"
         val mobileAligned = WebViewController.alignMobileUserAgent(rawWvUa)
