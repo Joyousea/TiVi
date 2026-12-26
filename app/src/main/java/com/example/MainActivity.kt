@@ -2307,6 +2307,7 @@ class MainActivity : AppCompatActivity() {
                         if (YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(firstUrl)) {
                             lastPlaylistUrlByChannelId[added.id] = firstUrl
                             if (idx >= 0) currentChannelIndex = idx
+                            updateQuickYouTubeButtons(added)
                             showToast("已保存列表频道：${added.name}，正在获取视频列表…")
                             openYouTubePlaylistPicker(added, firstUrl)
                         } else {

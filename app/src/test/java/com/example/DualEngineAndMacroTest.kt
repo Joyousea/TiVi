@@ -864,5 +864,69 @@ class DualEngineAndMacroTest {
         manager.release()
         Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
     }
-}
 
+    @Test
+    fun `YouTube playlist fixes decode escaped mobile ytInitialData, headline renderers, RSS feeds, and guard playlist fallback URLs`() {
+        val yt = com.example.player.YouTubeStreamResolver
+
+        // 1) Guard: /playlist?list=... must NEVER produce bogus /playlist/live or /playlist/videos fallback URLs
+        assertTrue(yt.buildChannelFallbackUrls("https://www.youtube.com/playlist?list=PL1234567890").isEmpty())
+        assertEquals("PL1234567890", yt.extractPlaylistIdFromUrl("https://www.youtube.com/playlist?list=PL1234567890&si=abc"))
+        assertEquals("PL1234567890", yt.extractPlaylistIdFromUrl("https://www.youtube.com/watch?v=abcDEF12345&list=PL1234567890"))
+        assertEquals("UC16niRr50-MSBwiO3YDb3RA", yt.extractChannelIdFromUrl("https://www.youtube.com/channel/UC16niRr50-MSBwiO3YDb3RA/videos"))
+
+        // 2) Hex-escaped mobile JS string literal for ytInitialData with videoWithContextRenderer.headline + compactVideoRenderer
+        val plainJson = """{"contents":{"items":[{"videoWithContextRenderer":{"videoId":"BBC_VID_001","headline":{"runs":[{"text":"BBC Mobile Headline"}]},"lengthText":{"runs":[{"text":"08:15"}]}}},{"compactVideoRenderer":{"videoId":"BBC_VID_002","title":{"simpleText":"BBC Compact Report"},"lengthText":{"simpleText":"04:20"}}}]}}"""
+        val escapedMobileJson = plainJson
+            .replace("{", "\\x7b")
+            .replace("}", "\\x7d")
+            .replace("\"", "\\x22")
+        val mobileHtml = """<html><head><title>BBC - YouTube</title><meta itemprop="channelId" content="UC16niRr50-MSBwiO3YDb3RA"></head><body><script>var ytInitialData = '$escapedMobileJson';</script></body></html>"""
+
+        assertEquals("UC16niRr50-MSBwiO3YDb3RA", yt.extractChannelIdFromHtml(mobileHtml))
+        val extractedJson = yt.extractYtInitialDataJson(mobileHtml)
+        assertEquals(plainJson, extractedJson)
+
+        val mobilePlaylist = yt.extractPlaylistFromHtml(mobileHtml, "https://www.youtube.com/@bbc/videos")
+        org.junit.Assert.assertNotNull(mobilePlaylist)
+        assertEquals("BBC", mobilePlaylist?.title)
+        assertEquals(2, mobilePlaylist?.videos?.size)
+        assertEquals("BBC_VID_001", mobilePlaylist?.videos?.get(0)?.videoId)
+        assertEquals("BBC Mobile Headline", mobilePlaylist?.videos?.get(0)?.title)
+        assertEquals("08:15", mobilePlaylist?.videos?.get(0)?.durationText)
+        assertEquals("BBC_VID_002", mobilePlaylist?.videos?.get(1)?.videoId)
+        assertEquals("BBC Compact Report", mobilePlaylist?.videos?.get(1)?.title)
+
+        val resolvedMobileFirst = yt.extractVideoIdFromHtml(mobileHtml, preferLiveOnly = false)
+        assertEquals("BBC_VID_001", resolvedMobileFirst?.videoId)
+        assertEquals(false, resolvedMobileFirst?.isLive)
+
+        // 3) Public Atom/RSS feed fallback parses entries and decodes XML entities cleanly
+        val rssXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns="http://www.w3.org/2005/Atom">
+              <title>BBC &amp; World</title>
+              <entry>
+                <yt:videoId>RSS_VID_001</yt:videoId>
+                <title>UK News &amp; Live &#39;Update&#39;</title>
+                <author><name>BBC</name></author>
+                <published>2026-12-25T10:20:00+00:00</published>
+              </entry>
+              <entry>
+                <yt:videoId>RSS_VID_002</yt:videoId>
+                <title>Science Briefing</title>
+                <author><name>BBC</name></author>
+                <published>2026-12-24T08:00:00+00:00</published>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val rssList = yt.extractPlaylistFromRssXml(rssXml, "https://www.youtube.com/@bbc/videos")
+        org.junit.Assert.assertNotNull(rssList)
+        assertEquals("BBC & World", rssList?.title)
+        assertEquals(2, rssList?.videos?.size)
+        assertEquals("RSS_VID_001", rssList?.videos?.get(0)?.videoId)
+        assertEquals("UK News & Live 'Update'", rssList?.videos?.get(0)?.title)
+        assertEquals("BBC · 2026-12-25", rssList?.videos?.get(0)?.metaText)
+        assertEquals("RSS_VID_002", rssList?.videos?.get(1)?.videoId)
+    }
+}

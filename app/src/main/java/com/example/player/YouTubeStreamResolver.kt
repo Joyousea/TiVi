@@ -236,12 +236,61 @@ class YouTubeStreamResolver(
     suspend fun fetchVideoList(rawUrl: String, maxItems: Int = 40): YouTubePlaylistInfo? = withContext(Dispatchers.IO) {
         val normalized = normalizeYouTubeUrl(rawUrl)
         if (!isYouTubeUrl(normalized)) return@withContext null
-        val targetUrl = encodeYouTubeUrl(normalized)
-        val html = fetchHtmlBounded(targetUrl) ?: return@withContext null
-        if (html.isBlank()) return@withContext null
-        harvestVisitorData(html)
         val fallbackTitle = deriveFallbackTitle(normalized)
-        extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems)
+        val listId = extractPlaylistIdFromUrl(normalized)
+        if (listId != null && !listId.startsWith("RD", ignoreCase = true)) {
+            val playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+            val html = fetchHtmlBounded(playlistUrl, useDesktopUa = true)
+            if (!html.isNullOrBlank()) {
+                harvestVisitorData(html)
+                extractPlaylistFromHtml(html, playlistUrl, fallbackTitle, maxItems)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { return@withContext it }
+            }
+            val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?playlist_id=$listId")
+            if (!rssXml.isNullOrBlank()) {
+                extractPlaylistFromRssXml(rssXml, playlistUrl, fallbackTitle, maxItems)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { return@withContext it }
+            }
+            return@withContext null
+        }
+
+        val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+        val candidateUrls = buildList {
+            if (!VIDEOS_TAIL_REGEX.containsMatchIn(withoutQuery) &&
+                !STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery) &&
+                !LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) &&
+                isYouTubeChannelUrl(withoutQuery)
+            ) {
+                add(encodeYouTubeUrl("$withoutQuery/videos"))
+            }
+            add(encodeYouTubeUrl(normalized))
+        }.distinct()
+
+        var discoveredChannelId: String? = extractChannelIdFromUrl(normalized)
+        for (targetUrl in candidateUrls) {
+            val html = fetchHtmlBounded(targetUrl, useDesktopUa = true)
+            if (!html.isNullOrBlank()) {
+                harvestVisitorData(html)
+                if (discoveredChannelId == null) {
+                    discoveredChannelId = extractChannelIdFromHtml(html)
+                }
+                extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { return@withContext it }
+            }
+        }
+
+        if (!discoveredChannelId.isNullOrBlank()) {
+            val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?channel_id=$discoveredChannelId")
+            if (!rssXml.isNullOrBlank()) {
+                extractPlaylistFromRssXml(rssXml, normalized, fallbackTitle, maxItems)
+                    ?.takeIf { it.videos.isNotEmpty() }
+                    ?.let { return@withContext it }
+            }
+        }
+        null
     }
 
     private fun readYouTubeCookie(): String = runCatching {
@@ -298,6 +347,27 @@ class YouTubeStreamResolver(
 
     private fun resolveChannelVideo(rawUrl: String): ParsedVideo? {
         val withoutQuery = rawUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        if (withoutQuery.contains("/playlist", ignoreCase = true)) {
+            val listId = extractPlaylistIdFromUrl(rawUrl)
+            val playlistUrl = if (listId != null) "https://www.youtube.com/playlist?list=$listId" else encodeYouTubeUrl(rawUrl)
+            val html = fetchHtmlBounded(playlistUrl, useDesktopUa = true)
+            if (!html.isNullOrBlank()) {
+                harvestVisitorData(html)
+                extractPlaylistFromHtml(html, playlistUrl, maxItems = 10)
+                    ?.videos?.firstOrNull()
+                    ?.let { return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistHtml") }
+            }
+            if (listId != null && !listId.startsWith("RD", ignoreCase = true)) {
+                val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?playlist_id=$listId")
+                if (!rssXml.isNullOrBlank()) {
+                    extractPlaylistFromRssXml(rssXml, playlistUrl, maxItems = 10)
+                        ?.videos?.firstOrNull()
+                        ?.let { return ParsedVideo(it.videoId, isLive = it.isLive, source = "playlistRss") }
+                }
+            }
+            return null
+        }
+
         val wantsLive = LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) ||
             STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery)
         val candidates = buildList {
@@ -310,7 +380,7 @@ class YouTubeStreamResolver(
         if (wantsLive) {
             val liveCandidates = candidates.filterNot { VIDEOS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/')) }
             for (candidate in liveCandidates) {
-                val html = fetchHtmlBounded(encodeYouTubeUrl(candidate))
+                val html = fetchHtmlBounded(encodeYouTubeUrl(candidate), useDesktopUa = true)
                 if (!html.isNullOrBlank()) {
                     harvestVisitorData(html)
                     extractVideoIdFromHtml(html, preferLiveOnly = true)?.let { return it }
@@ -320,21 +390,40 @@ class YouTubeStreamResolver(
             return null
         }
 
+        var discoveredChannelId: String? = extractChannelIdFromUrl(rawUrl)
         for (candidate in candidates) {
-            val html = fetchHtmlBounded(encodeYouTubeUrl(candidate))
+            val html = fetchHtmlBounded(encodeYouTubeUrl(candidate), useDesktopUa = true)
             if (!html.isNullOrBlank()) {
                 harvestVisitorData(html)
+                if (discoveredChannelId == null) {
+                    discoveredChannelId = extractChannelIdFromHtml(html)
+                }
                 extractVideoIdFromHtml(html, preferLiveOnly = false)?.let { return it }
+            }
+        }
+        if (!discoveredChannelId.isNullOrBlank()) {
+            val rssXml = fetchRssBounded("https://www.youtube.com/feeds/videos.xml?channel_id=$discoveredChannelId")
+            if (!rssXml.isNullOrBlank()) {
+                extractPlaylistFromRssXml(rssXml, rawUrl, maxItems = 5)
+                    ?.videos?.firstOrNull()
+                    ?.let { return ParsedVideo(it.videoId, isLive = false, source = "channelRss") }
             }
         }
         return null
     }
 
-    private fun fetchHtmlBounded(url: String, forceConsentCookie: Boolean = false): String? = runCatching {
+    private fun fetchHtmlBounded(
+        url: String,
+        forceConsentCookie: Boolean = false,
+        useDesktopUa: Boolean = true
+    ): String? = runCatching {
         val cookie = readYouTubeCookie()
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", WebViewController.MOBILE_CHROME_UA)
+            .header(
+                "User-Agent",
+                if (useDesktopUa) ExoPlayerController.DEFAULT_BROWSER_UA else WebViewController.MOBILE_CHROME_UA
+            )
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
         val cookieToSend = when {
@@ -348,13 +437,30 @@ class YouTubeStreamResolver(
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             val finalUrl = response.request.url.toString()
             if (!forceConsentCookie && finalUrl.contains("consent.youtube.com", ignoreCase = true)) {
-                return@use fetchHtmlBounded(url, forceConsentCookie = true)
+                return@use fetchHtmlBounded(url, forceConsentCookie = true, useDesktopUa = useDesktopUa)
             }
             if (!response.isSuccessful) return@use null
             val body = response.body ?: return@use null
             val source = body.source()
             source.request(MAX_HTML_BYTES)
             val byteCount = minOf(source.buffer.size, MAX_HTML_BYTES)
+            source.buffer.readUtf8(byteCount)
+        }
+    }.getOrNull()
+
+    private fun fetchRssBounded(url: String): String? = runCatching {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", ExoPlayerController.DEFAULT_BROWSER_UA)
+            .header("Accept", "application/atom+xml,application/xml,text/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+            .build()
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return@use null
+            val body = response.body ?: return@use null
+            val source = body.source()
+            source.request(MAX_RSS_BYTES)
+            val byteCount = minOf(source.buffer.size, MAX_RSS_BYTES)
             source.buffer.readUtf8(byteCount)
         }
     }.getOrNull()
@@ -607,7 +713,8 @@ class YouTubeStreamResolver(
     companion object {
         private const val INNERTUBE_PLAYER_ENDPOINT =
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-        private const val MAX_HTML_BYTES = 2L * 1024L * 1024L
+        private const val MAX_HTML_BYTES = 3L * 1024L * 1024L
+        private const val MAX_RSS_BYTES = 512L * 1024L
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
         private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
@@ -702,12 +809,25 @@ class YouTubeStreamResolver(
             """"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})"(?:(?!"videoId")[\s\S]){0,1600}?(?:"isLive"\s*:\s*true|"style"\s*:\s*"LIVE"|"BADGE_STYLE_TYPE_LIVE_NOW")"""
         )
         private val VIDEO_RENDERER_REGEX = Regex(
-            """"(?:videoRenderer|gridVideoRenderer|videoWithContextRenderer)"\s*:\s*\{"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})""""
+            """"(?:videoRenderer|gridVideoRenderer|playlistVideoRenderer|playlistPanelVideoRenderer|compactVideoRenderer|richVideoRenderer|videoWithContextRenderer)"\s*:\s*\{"videoId"\s*:\s*"([a-zA-Z0-9_-]{11})""""
         )
         private val WEB_CMD_WATCH_REGEX = Regex(
             """"webCommandMetadata"\s*:\s*\{"url"\s*:\s*"/watch\?v=([a-zA-Z0-9_-]{11})"""
         )
         private val PLAYLIST_PARAM_REGEX = Regex("""[?&]list=([a-zA-Z0-9_-]{2,})""")
+        private val CHANNEL_ID_PATH_REGEX = Regex("""/channel/(UC[a-zA-Z0-9_-]{22})(?:[/?#&]|$)""")
+        private val CHANNEL_ID_META_REGEX = Regex(
+            """<meta[^>]+itemprop="(?:channelId|identifier)"[^>]+content="(UC[a-zA-Z0-9_-]{22})"""",
+            RegexOption.IGNORE_CASE
+        )
+        private val CHANNEL_ID_JSON_REGEX = Regex(
+            """"(?:externalId|channelId|browseId)"\s*:\s*"(UC[a-zA-Z0-9_-]{22})""""
+        )
+        private val RSS_ENTRY_REGEX = Regex("""<entry\b[^>]*>([\s\S]*?)</entry>""", RegexOption.IGNORE_CASE)
+        private val RSS_VIDEO_ID_REGEX = Regex("""<yt:videoId>\s*([a-zA-Z0-9_-]{11})\s*</yt:videoId>""", RegexOption.IGNORE_CASE)
+        private val RSS_TITLE_REGEX = Regex("""<title[^>]*>([\s\S]*?)</title>""", RegexOption.IGNORE_CASE)
+        private val RSS_AUTHOR_NAME_REGEX = Regex("""<author[^>]*>[\s\S]*?<name[^>]*>([\s\S]*?)</name>[\s\S]*?</author>""", RegexOption.IGNORE_CASE)
+        private val RSS_PUBLISHED_REGEX = Regex("""<published>\s*(\d{4}-\d{2}-\d{2})""", RegexOption.IGNORE_CASE)
         private val LIVE_TITLE_BONUS_REGEX = Regex(
             """(?:24\s*小時|24\s*小时|24\s*h|live|直播|新聞台|新闻台|news\s*live|on\s*air|即時新聞|即时新闻)""",
             RegexOption.IGNORE_CASE
@@ -987,12 +1107,7 @@ class YouTubeStreamResolver(
         fun extractTitleFromHtml(html: String): String? {
             val og = OG_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1)
             val raw = og ?: HTML_TITLE_REGEX.find(html)?.groupValues?.getOrNull(1) ?: return null
-            val unescaped = raw
-                .replace("&amp;", "&")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
+            val unescaped = decodeXmlEntities(raw)
                 .replace(Regex("""\s*-\s*YouTube\s*$""", RegexOption.IGNORE_CASE), "")
             return cleanTitle(unescaped).takeIf { it.isNotBlank() && !it.equals("YouTube", true) }
         }
@@ -1044,6 +1159,7 @@ class YouTubeStreamResolver(
             val trimmed = rawUrl.trim()
             if (!isYouTubeUrl(trimmed) || extractDirectVideoId(trimmed) != null) return emptyList()
             val withoutQuery = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+            if (withoutQuery.contains("/playlist", ignoreCase = true)) return emptyList()
             return when {
                 LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) -> listOf(
                     withoutQuery.replace(LIVE_TAIL_REGEX, "/streams"),
@@ -1100,6 +1216,199 @@ class YouTubeStreamResolver(
                 }
             }
             return null
+        }
+
+        /** Extracts ytInitialData JSON from either plain desktop {...} or hex-escaped mobile JS string literals. */
+        fun extractYtInitialDataJson(html: String): String? {
+            if (html.isBlank()) return null
+            val markers = listOf(
+                "var ytInitialData =",
+                "window[\"ytInitialData\"] =",
+                "window['ytInitialData'] =",
+                "ytInitialData ="
+            )
+            for (marker in markers) {
+                extractJsonObjectOrJsString(html, marker)?.let { return it }
+            }
+            return null
+        }
+
+        /** Extracts ytInitialPlayerResponse JSON from either plain desktop {...} or hex-escaped mobile JS string literals. */
+        fun extractYtInitialPlayerResponseJson(html: String): String? {
+            if (html.isBlank()) return null
+            val markers = listOf(
+                "var ytInitialPlayerResponse =",
+                "window[\"ytInitialPlayerResponse\"] =",
+                "window['ytInitialPlayerResponse'] =",
+                "ytInitialPlayerResponse ="
+            )
+            for (marker in markers) {
+                extractJsonObjectOrJsString(html, marker)?.let { return it }
+            }
+            return null
+        }
+
+        private fun extractJsonObjectOrJsString(html: String, marker: String): String? {
+            var searchFrom = 0
+            while (searchFrom < html.length) {
+                val markerIdx = html.indexOf(marker, searchFrom)
+                if (markerIdx < 0) return null
+                var idx = markerIdx + marker.length
+                while (idx < html.length && html[idx].isWhitespace()) idx++
+                if (html.startsWith("JSON.parse(", idx)) {
+                    idx += "JSON.parse(".length
+                    while (idx < html.length && html[idx].isWhitespace()) idx++
+                }
+                if (idx >= html.length) return null
+                val first = html[idx]
+                if (first == '{') {
+                    extractBalancedJsonObject(html.substring(markerIdx), marker)?.let { return it }
+                } else if (first == '\'' || first == '"') {
+                    decodeJsStringLiteral(html, idx, first)
+                        ?.trim()
+                        ?.takeIf { it.startsWith('{') && it.endsWith('}') }
+                        ?.let { return it }
+                }
+                searchFrom = markerIdx + marker.length
+            }
+            return null
+        }
+
+        private fun decodeJsStringLiteral(src: String, openQuoteIdx: Int, quote: Char): String? {
+            val sb = StringBuilder()
+            var i = openQuoteIdx + 1
+            while (i < src.length) {
+                val ch = src[i]
+                if (ch == quote) {
+                    return sb.toString()
+                }
+                if (ch == '\\' && i + 1 < src.length) {
+                    val next = src[i + 1]
+                    when (next) {
+                        '\\' -> { sb.append('\\'); i += 2 }
+                        '\'' -> { sb.append('\''); i += 2 }
+                        '"' -> { sb.append('"'); i += 2 }
+                        '/' -> { sb.append('/'); i += 2 }
+                        'n' -> { sb.append('\n'); i += 2 }
+                        'r' -> { sb.append('\r'); i += 2 }
+                        't' -> { sb.append('\t'); i += 2 }
+                        'b' -> { sb.append('\b'); i += 2 }
+                        'f' -> { sb.append('\u000C'); i += 2 }
+                        'x' -> {
+                            if (i + 3 < src.length) {
+                                val code = src.substring(i + 2, i + 4).toIntOrNull(16)
+                                if (code != null) {
+                                    sb.append(code.toChar())
+                                    i += 4
+                                    continue
+                                }
+                            }
+                            sb.append(next)
+                            i += 2
+                        }
+                        'u' -> {
+                            if (i + 5 < src.length) {
+                                val code = src.substring(i + 2, i + 6).toIntOrNull(16)
+                                if (code != null) {
+                                    sb.append(code.toChar())
+                                    i += 6
+                                    continue
+                                }
+                            }
+                            sb.append(next)
+                            i += 2
+                        }
+                        else -> { sb.append(next); i += 2 }
+                    }
+                } else {
+                    sb.append(ch)
+                    i += 1
+                }
+            }
+            return null
+        }
+
+        fun extractPlaylistIdFromUrl(rawUrl: String): String? {
+            if (!isYouTubeUrl(rawUrl)) return null
+            return PLAYLIST_PARAM_REGEX.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }
+
+        fun extractChannelIdFromUrl(rawUrl: String): String? {
+            if (!isYouTubeUrl(rawUrl)) return null
+            return CHANNEL_ID_PATH_REGEX.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+        }
+
+        fun extractChannelIdFromHtml(html: String): String? {
+            if (html.isBlank()) return null
+            CHANNEL_ID_META_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+            CHANNEL_ID_JSON_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { return it }
+            return null
+        }
+
+        fun decodeXmlEntities(raw: String): String {
+            if (!raw.contains('&')) return raw
+            val basic = raw
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&#39;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+            return Regex("""&#(x[0-9a-fA-F]+|\d+);""").replace(basic) { match ->
+                val token = match.groupValues[1]
+                val code = if (token.startsWith("x", ignoreCase = true)) {
+                    token.substring(1).toIntOrNull(16)
+                } else {
+                    token.toIntOrNull(10)
+                }
+                if (code != null && code in 1..0xFFFF) code.toChar().toString() else match.value
+            }
+        }
+
+        /** Parses YouTube's public Atom/RSS feed XML into selectable video items. */
+        fun extractPlaylistFromRssXml(
+            xml: String,
+            sourceUrl: String,
+            fallbackTitle: String = "YouTube 视频列表",
+            maxItems: Int = 40
+        ): YouTubePlaylistInfo? {
+            if (xml.isBlank()) return null
+            val limit = maxItems.coerceIn(1, 100)
+            val headerXml = xml.substringBefore("<entry", missingDelimiterValue = xml)
+            val feedTitle = RSS_TITLE_REGEX.find(headerXml)?.groupValues?.getOrNull(1)
+                ?.let { cleanTitle(decodeXmlEntities(it)) }
+                ?.takeIf { it.isNotBlank() && !it.equals("YouTube", true) }
+                ?: fallbackTitle
+            val videos = mutableListOf<YouTubeVideoItem>()
+            val seenIds = LinkedHashSet<String>()
+            for (entryMatch in RSS_ENTRY_REGEX.findAll(xml)) {
+                if (videos.size >= limit) break
+                val entry = entryMatch.groupValues[1]
+                val vid = RSS_VIDEO_ID_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (!VIDEO_ID_REGEX.matches(vid) || !seenIds.add(vid)) continue
+                val title = RSS_TITLE_REGEX.find(entry)?.groupValues?.getOrNull(1)
+                    ?.let { cleanTitle(decodeXmlEntities(it)) }
+                    ?.ifBlank { "YouTube 视频 ($vid)" }
+                    ?: "YouTube 视频 ($vid)"
+                val author = RSS_AUTHOR_NAME_REGEX.find(entry)?.groupValues?.getOrNull(1)
+                    ?.let { cleanTitle(decodeXmlEntities(it)) }
+                    .orEmpty()
+                val published = RSS_PUBLISHED_REGEX.find(entry)?.groupValues?.getOrNull(1).orEmpty()
+                val meta = listOf(author, published).filter { it.isNotBlank() }.joinToString(" · ")
+                videos.add(
+                    YouTubeVideoItem(
+                        videoId = vid,
+                        title = title,
+                        durationText = "",
+                        metaText = cleanTitle(meta),
+                        isLive = false
+                    )
+                )
+            }
+            if (videos.isEmpty()) return null
+            return YouTubePlaylistInfo(title = cleanTitle(feedTitle).ifBlank { fallbackTitle }, sourceUrl = sourceUrl, videos = videos)
         }
 
         private fun readYtText(obj: JSONObject?, key: String): String {
@@ -1162,7 +1471,7 @@ class YouTubeStreamResolver(
             return false
         }
 
-        private fun collectVideoRenderers(node: Any?, out: MutableList<JSONObject>, maxDepth: Int = 24) {
+        private fun collectVideoRenderers(node: Any?, out: MutableList<JSONObject>, maxDepth: Int = 32) {
             if (node == null || maxDepth <= 0) return
             when (node) {
                 is JSONObject -> {
@@ -1171,6 +1480,8 @@ class YouTubeStreamResolver(
                         "gridVideoRenderer",
                         "playlistVideoRenderer",
                         "playlistPanelVideoRenderer",
+                        "compactVideoRenderer",
+                        "richVideoRenderer",
                         "videoWithContextRenderer"
                     )
                     for (k in keys) {
@@ -1223,9 +1534,7 @@ class YouTubeStreamResolver(
             val seenIds = LinkedHashSet<String>()
 
             val title = extractTitleFromHtml(html) ?: fallbackTitle
-            val initDataStr = extractBalancedJsonObject(html, "var ytInitialData =")
-                ?: extractBalancedJsonObject(html, "window[\"ytInitialData\"] =")
-                ?: extractBalancedJsonObject(html, "ytInitialData =")
+            val initDataStr = extractYtInitialDataJson(html)
 
             if (!initDataStr.isNullOrBlank()) {
                 val root = runCatching { JSONObject(initDataStr) }.getOrNull()
@@ -1237,11 +1546,15 @@ class YouTubeStreamResolver(
                         val vid = r.optString("videoId").trim()
                         if (!VIDEO_ID_REGEX.matches(vid) || !seenIds.add(vid)) continue
                         if (isRendererUpcoming(r)) continue
-                        val itemTitle = readYtText(r, "title").ifBlank { "YouTube 视频 ($vid)" }
+                        val itemTitle = readYtText(r, "title")
+                            .ifBlank { readYtText(r, "headline") }
+                            .ifBlank { "YouTube 视频 ($vid)" }
                         val isLive = isRendererLive(r)
                         val duration = if (isLive) "直播中" else readYtText(r, "lengthText")
                         val published = readYtText(r, "publishedTimeText")
-                        val owner = readYtText(r, "ownerText").ifBlank { readYtText(r, "shortBylineText") }
+                        val owner = readYtText(r, "ownerText")
+                            .ifBlank { readYtText(r, "shortBylineText") }
+                            .ifBlank { readYtText(r, "longBylineText") }
                         val meta = listOf(owner, published).filter { it.isNotBlank() }.joinToString(" · ")
                         videos.add(
                             YouTubeVideoItem(
@@ -1275,8 +1588,7 @@ class YouTubeStreamResolver(
             if (html.isBlank()) return null
 
             // 1) Inspect ytInitialPlayerResponse directly when YouTube returns a watch/live page
-            val playerJsonStr = extractBalancedJsonObject(html, "var ytInitialPlayerResponse =")
-                ?: extractBalancedJsonObject(html, "ytInitialPlayerResponse =")
+            val playerJsonStr = extractYtInitialPlayerResponseJson(html)
             if (!playerJsonStr.isNullOrBlank()) {
                 runCatching { JSONObject(playerJsonStr) }.getOrNull()?.let { pr ->
                     val status = pr.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
@@ -1296,9 +1608,7 @@ class YouTubeStreamResolver(
             }
 
             // 2) Inspect ytInitialData JSON tree accurately (prevents cross-object regex matching wrong clips!)
-            val initDataStr = extractBalancedJsonObject(html, "var ytInitialData =")
-                ?: extractBalancedJsonObject(html, "window[\"ytInitialData\"] =")
-                ?: extractBalancedJsonObject(html, "ytInitialData =")
+            val initDataStr = extractYtInitialDataJson(html)
             if (!initDataStr.isNullOrBlank()) {
                 runCatching { JSONObject(initDataStr) }.getOrNull()?.let { root ->
                     val cveId = root.optJSONObject("currentVideoEndpoint")
@@ -1315,7 +1625,7 @@ class YouTubeStreamResolver(
                     if (liveCandidates.isNotEmpty()) {
                         // Prefer 24H/main live news broadcasts over secondary special-event streams
                         val best = liveCandidates.maxByOrNull { r ->
-                            val t = readYtText(r, "title")
+                            val t = readYtText(r, "title").ifBlank { readYtText(r, "headline") }
                             var score = 0
                             if (LIVE_TITLE_BONUS_REGEX.containsMatchIn(t)) score += 10
                             if (t.contains("24")) score += 8
