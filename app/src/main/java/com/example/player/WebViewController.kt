@@ -90,6 +90,8 @@ class WebViewController(
     @Volatile private var sniffingEnabled: Boolean = false
     @Volatile private var ignoredSniffUrls: Set<String> = emptySet()
     @Volatile private var activeVideoObjectFit: String = "contain"
+    @Volatile private var activeYouTubeQuality: String = "hd720"
+    @Volatile private var activeYouTubeQualityExplicit: Boolean = false
     @Volatile private var latestScripts: List<UserScript> = emptyList()
     @Volatile private var isEmbeddedHtmlMode: Boolean = false
     @Volatile private var systemDefaultUa: String = ""
@@ -553,6 +555,29 @@ class WebViewController(
         }
     }
 
+    /** Updates desired YouTube quality (e.g. hd720, hd1080, large, medium) and applies live if playing. */
+    fun setYouTubeQuality(ytQuality: String, isExplicit: Boolean) {
+        val safeQ = when (ytQuality.lowercase()) {
+            "hd1080", "hd720", "large", "medium", "small" -> ytQuality.lowercase()
+            else -> "hd720"
+        }
+        activeYouTubeQuality = safeQ
+        activeYouTubeQualityExplicit = isExplicit
+        runOnMainImmediate {
+            if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode &&
+                YouTubeStreamResolver.isYouTubeUrl(currentUrl)
+            ) {
+                val explicitJs = if (isExplicit) "true" else "false"
+                val js = "(function(){window.__TVAUTO_YT_QUALITY__='$safeQ';window.__TVAUTO_YT_QUALITY_EXPLICIT__=$explicitJs;" +
+                    "try{var mp=document.getElementById('movie_player');if(mp){" +
+                    "if(typeof mp.setPlaybackQualityRange==='function'){mp.setPlaybackQualityRange($explicitJs?'$safeQ':'medium','$safeQ');}" +
+                    "if(typeof mp.setPlaybackQuality==='function'){mp.setPlaybackQuality('$safeQ');}" +
+                    "}}catch(e){}})();"
+                runCatching { webView.evaluateJavascript(js, null) }
+            }
+        }
+    }
+
     fun refreshVideoLayout() {
         runOnMainImmediate {
             webView.requestLayout()
@@ -629,7 +654,14 @@ class WebViewController(
             return
         }
         val fit = activeVideoObjectFit
-        runCatching { webView.evaluateJavascript("window.__TVAUTO_OBJECT_FIT__='$fit';", null) }
+        val ytQ = activeYouTubeQuality
+        val ytExplicit = if (activeYouTubeQualityExplicit) "true" else "false"
+        runCatching {
+            webView.evaluateJavascript(
+                "window.__TVAUTO_OBJECT_FIT__='$fit';window.__TVAUTO_YT_QUALITY__='$ytQ';window.__TVAUTO_YT_QUALITY_EXPLICIT__=$ytExplicit;",
+                null
+            )
+        }
         val matched = findMatchingUserScripts(url, latestScripts)
         if (matched.isNotEmpty()) {
             for (s in matched) {

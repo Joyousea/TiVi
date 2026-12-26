@@ -659,6 +659,85 @@ class DualEngineAndMacroTest {
     }
 
     @Test
+    fun `EXTM3U fast-fail, device-aware YouTube quality, playlist picker, and strict live news extraction work properly`() {
+        val yt = com.example.player.YouTubeStreamResolver
+
+        // 1) Non-M3U8 googlevideo playback and .webm return null MIME type; #EXTM3U ParserException is non-retryable
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://rr2---sn.googlevideo.com/videoplayback?expire=1&mime=video%2Fmp4")
+        )
+        org.junit.Assert.assertNull(
+            ExoPlayerController.resolvePreferredMimeType("https://example.com/media/clip.webm")
+        )
+        val extm3uErr = androidx.media3.common.ParserException.createForMalformedManifest(
+            "Input does not start with the #EXTM3U header.",
+            null
+        )
+        assertTrue(ExoPlayerController.isNonRetryableParserError(extm3uErr))
+
+        // 2) Device-aware YouTube quality defaults: phone/tablet -> 720p, TV/box -> 1080p
+        val qAuto = com.example.player.YouTubeStreamResolver.YouTubeQualityPref.AUTO
+        assertEquals(
+            com.example.player.YouTubeStreamResolver.YouTubeQualityPref.Q_720P,
+            com.example.player.YouTubeStreamResolver.YouTubeQualityPref.resolveEffective(qAuto, isTv = false)
+        )
+        assertEquals(
+            com.example.player.YouTubeStreamResolver.YouTubeQualityPref.Q_1080P,
+            com.example.player.YouTubeStreamResolver.YouTubeQualityPref.resolveEffective(qAuto, isTv = true)
+        )
+        assertEquals(1280 to 720, ExoPlayerController.computeEffectiveVideoCap(isEmulator = false, overrideMaxHeight = 720))
+        assertEquals(640 to 360, ExoPlayerController.computeEffectiveVideoCap(isEmulator = false, overrideMaxHeight = 360))
+        assertEquals(1920 to 1080, ExoPlayerController.computeEffectiveVideoCap(isEmulator = false, overrideMaxHeight = 1080))
+
+        // 3) YouTube playlist & channel /videos detection + HTML JSON extraction
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@bbc/videos"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@bbc/streams"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/playlist?list=PL1234567890"))
+        assertTrue(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/watch?v=abcDEF12345&list=PL1234567890"))
+        assertFalse(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/@CtsTw/live"))
+        assertFalse(yt.isYouTubePlaylistOrVideosUrl("https://www.youtube.com/watch?v=wM0g8EoUZ_E"))
+
+        val playlistHtml = """
+            <html><head><title>BBC News - YouTube</title></head><body><script>
+            var ytInitialData = {"contents":{"items":[
+              {"richItemRenderer":{"content":{"videoRenderer":{"videoId":"VID_ONE_001","title":{"runs":[{"text":"BBC Headline Report"}]},"lengthText":{"simpleText":"12:34"},"publishedTimeText":{"simpleText":"2 hours ago"}}}}},
+              {"richItemRenderer":{"content":{"videoRenderer":{"videoId":"VID_UP_0002","title":{"runs":[{"text":"Upcoming Premiere"}]},"upcomingEventData":{"startTime":"9999999999"},"thumbnailOverlays":[{"thumbnailOverlayTimeStatusRenderer":{"style":"UPCOMING"}}]}}}},
+              {"playlistVideoRenderer":{"videoId":"VID_LIVE_03","title":{"simpleText":"BBC World Live 24H"},"thumbnailOverlays":[{"thumbnailOverlayTimeStatusRenderer":{"style":"LIVE"}}]}}
+            ]}};
+            </script></body></html>
+        """.trimIndent()
+        val parsedList = yt.extractPlaylistFromHtml(playlistHtml, "https://www.youtube.com/@bbc/videos")
+        org.junit.Assert.assertNotNull(parsedList)
+        assertEquals("BBC News", parsedList?.title)
+        assertEquals(2, parsedList?.videos?.size)
+        assertEquals("VID_ONE_001", parsedList?.videos?.get(0)?.videoId)
+        assertEquals("12:34", parsedList?.videos?.get(0)?.durationText)
+        assertEquals("VID_LIVE_03", parsedList?.videos?.get(1)?.videoId)
+        assertEquals(true, parsedList?.videos?.get(1)?.isLive)
+
+        // 4) Strict live extraction skips unrelated VODs and picks genuine LIVE news stream
+        val mixedChannelHtml = """
+            <script>var ytInitialData = {"contents":{"items":[
+              {"videoRenderer":{"videoId":"AERO_VOD_01","title":{"simpleText":"航天发射特别报道"},"lengthText":{"simpleText":"05:10"}}},
+              {"videoRenderer":{"videoId":"NEWS_LIVE_2","title":{"simpleText":"華視新聞 CH52 24小時直播 LIVE"},"badges":[{"metadataBadgeRenderer":{"style":"BADGE_STYLE_TYPE_LIVE_NOW","label":"LIVE"}}]}}
+            ]}};</script>
+        """.trimIndent()
+        val pickedLive = yt.extractVideoIdFromHtml(mixedChannelHtml, preferLiveOnly = true)
+        assertEquals("NEWS_LIVE_2", pickedLive?.videoId)
+        assertEquals(true, pickedLive?.isLive)
+
+        val vodOnlyChannelHtml = """
+            <script>var ytInitialData = {"contents":{"items":[
+              {"videoRenderer":{"videoId":"AERO_VOD_99","title":{"simpleText":"航天新闻片段"},"lengthText":{"simpleText":"03:00"}}}
+            ]}};</script>
+        """.trimIndent()
+        org.junit.Assert.assertNull(yt.extractVideoIdFromHtml(vodOnlyChannelHtml, preferLiveOnly = true))
+
+        // 5) Hijacked third-party TVB News fallback has been removed
+        org.junit.Assert.assertNull(DualEngineManager.findDirectHlsFallback("https://www.youtube.com/@tvbnewsofficial/live"))
+    }
+
+    @Test
     fun `SourceHealthTracker ranks faster healthy sources first, penalizes jitter, and cools down failures`() {
         var now = 1_000_000L
         val tracker = com.example.player.SourceHealthTracker { now }

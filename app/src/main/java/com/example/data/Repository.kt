@@ -1182,7 +1182,11 @@ class Repository private constructor(private val appContext: Context) {
             "youtube.com/@PeacockKids/live",
             "youtube.com/@PeacockKids/videos",
             "youtube.com/@DreamWorksJR/live",
-            "youtube.com/@DreamWorksJR/videos"
+            "youtube.com/@DreamWorksJR/videos",
+            "h5cdn3.kylintv.tv/live/tvbnews_iphone.m3u8",
+            "r.jdshipin.com/CkuBd",
+            "youtube.com/@tvbnewsofficial/videos",
+            "youtube.com/@CtsTw/videos"
         )
         private val RETIRED_EMPTY_KIDS_CHANNEL_NAMES = setOf(
             "梦工厂动画（直连）",

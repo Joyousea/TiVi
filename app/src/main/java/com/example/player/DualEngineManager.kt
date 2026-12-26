@@ -52,8 +52,15 @@ class DualEngineManager(
     private val audioManager =
         context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
+    private val appContext = context.applicationContext
+    private val isTvDeviceFlag: Boolean = detectTvDevice(appContext)
+
     @Volatile
     private var autoNativeTakeoverEnabled: Boolean = prefs.getBoolean(KEY_AUTO_NATIVE_TAKEOVER, false)
+
+    @Volatile
+    private var youtubeQualityPref: YouTubeStreamResolver.YouTubeQualityPref =
+        YouTubeStreamResolver.YouTubeQualityPref.fromKey(prefs.getString(KEY_YOUTUBE_QUALITY_PREF, null))
 
     private val sessionCounter = AtomicLong(0L)
 
@@ -184,7 +191,10 @@ class DualEngineManager(
     }
 
     val exoController: ExoPlayerController = ExoPlayerController(context, playerView, exoCallbacks)
-    val webController: WebViewController = WebViewController(webView, repository, webCallbacks)
+    val webController: WebViewController = WebViewController(webView, repository, webCallbacks).apply {
+        val eff = getEffectiveYouTubeQuality()
+        setYouTubeQuality(eff.ytQuality, isExplicit = youtubeQualityPref != YouTubeStreamResolver.YouTubeQualityPref.AUTO)
+    }
 
     fun playChannel(channel: Channel, preferredSourceIndex: Int = 0) {
         runOnMainImmediate {
@@ -238,6 +248,63 @@ class DualEngineManager(
             startSourceInternal(sourceIndex)
             listener.onOsdNotice("已切换至线路 ${sourceIndex + 1}")
         }
+    }
+
+    /** Plays a chosen video from a YouTube playlist/channel videos list without replacing the saved channel. */
+    fun playTemporaryYouTubeVideo(parentChannel: Channel, videoItem: YouTubeStreamResolver.YouTubeVideoItem) {
+        runOnMainImmediate {
+            val watchUrl = videoItem.watchUrl()
+            val tempSource = StreamSource(
+                url = watchUrl,
+                engine = EngineType.WEB,
+                label = videoItem.title.take(18).ifBlank { "YouTube 视频" }
+            )
+            currentChannel = parentChannel.copy(sources = mutableListOf(tempSource))
+            attemptedIndices.clear()
+            pausedByFocusLoss = false
+            userPaused = false
+            requestAudioFocus()
+            startSourceInternal(0)
+            listener.onOsdNotice("正在播放：${videoItem.title.take(20)}")
+        }
+    }
+
+    fun getYouTubeQualityPref(): YouTubeStreamResolver.YouTubeQualityPref = youtubeQualityPref
+
+    fun getEffectiveYouTubeQuality(): YouTubeStreamResolver.YouTubeQualityPref =
+        YouTubeStreamResolver.YouTubeQualityPref.resolveEffective(youtubeQualityPref, isTvDeviceFlag)
+
+    fun getShortYouTubeQualityLabel(): String {
+        val eff = getEffectiveYouTubeQuality()
+        return if (youtubeQualityPref == YouTubeStreamResolver.YouTubeQualityPref.AUTO) {
+            "自动(${eff.shortLabel})"
+        } else {
+            eff.shortLabel
+        }
+    }
+
+    fun setYouTubeQualityPref(pref: YouTubeStreamResolver.YouTubeQualityPref): String {
+        youtubeQualityPref = pref
+        prefs.edit().putString(KEY_YOUTUBE_QUALITY_PREF, pref.key).apply()
+        val eff = getEffectiveYouTubeQuality()
+        val explicit = pref != YouTubeStreamResolver.YouTubeQualityPref.AUTO
+        webController.setYouTubeQuality(eff.ytQuality, explicit)
+        val activeUrl = activeTakeoverWebUrl
+            ?: currentChannel?.sources?.getOrNull(currentSourceIndex)?.url.orEmpty()
+        if (YouTubeStreamResolver.isYouTubeUrl(activeUrl) || activeUrl.contains("googlevideo.com", true)) {
+            exoController.setMaxVideoHeightOverride(eff.maxHeight)
+        }
+        return if (pref == YouTubeStreamResolver.YouTubeQualityPref.AUTO) {
+            "YouTube 画质：自动 (${eff.shortLabel})"
+        } else {
+            "YouTube 画质：${eff.displayLabel}"
+        }
+    }
+
+    fun isActiveChannelYouTube(): Boolean {
+        val url = activeTakeoverWebUrl
+            ?: currentChannel?.sources?.getOrNull(currentSourceIndex)?.url.orEmpty()
+        return YouTubeStreamResolver.isYouTubeUrl(url) || url.contains("googlevideo.com", true)
     }
 
     fun getSourceHealthLabel(rawUrl: String): String = sourceHealthTracker.formatHealthLabel(rawUrl)
@@ -489,6 +556,17 @@ class DualEngineManager(
             clearWebBlank = clearBlankForNext,
             preserveExoSurface = preserveExoSurface
         )
+
+        val isYtSource = YouTubeStreamResolver.isYouTubeUrl(source.url) ||
+            source.url.contains("googlevideo.com", ignoreCase = true)
+        if (isYtSource) {
+            val eff = getEffectiveYouTubeQuality()
+            val explicit = youtubeQualityPref != YouTubeStreamResolver.YouTubeQualityPref.AUTO
+            exoController.setMaxVideoHeightOverride(eff.maxHeight)
+            webController.setYouTubeQuality(eff.ytQuality, explicit)
+        } else {
+            exoController.setMaxVideoHeightOverride(null)
+        }
 
         listener.onEngineChanged(channel, sourceIndex, resolvedEngine)
         listener.onLoadingChanged(true)
@@ -1108,7 +1186,14 @@ class DualEngineManager(
     companion object {
         private const val PREFS_NAME = "tiviauto_player_prefs"
         private const val KEY_AUTO_NATIVE_TAKEOVER = "auto_native_takeover_enabled"
+        private const val KEY_YOUTUBE_QUALITY_PREF = "youtube_quality_pref"
         const val OSD_NATIVE_TAKEOVER_NOTICE = "已转原生高清硬解"
+
+        fun detectTvDevice(context: Context): Boolean = runCatching {
+            val uiMode = context.getSystemService(android.app.UiModeManager::class.java)?.currentModeType
+            uiMode == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION ||
+                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)
+        }.getOrDefault(false)
         const val OSD_SNIFF_FALLBACK_NOTICE = "原生接管失败，已回退网页播放"
         private const val SNIFF_CACHE_TTL_MS = 20L * 60L * 1000L
         private const val DNS_PREWARM_TTL_MS = 5L * 60L * 1000L
@@ -1145,7 +1230,6 @@ class DualEngineManager(
             "@nhkworldjapan" to DirectHlsFallback("https://cdn.pishow.tv/ott/live/455/master.m3u8"),
             "@channelnewsasia" to DirectHlsFallback("https://d2e1asnsl7br7b.cloudfront.net/7782e205e72f43aeb4a48ec97f66ebbe/index.m3u8"),
             "@euronews" to DirectHlsFallback("https://jmp2.uk/plu-61de96114757070008d33cae.m3u8"),
-            "@tvbnewsofficial" to DirectHlsFallback("https://h5cdn3.kylintv.tv/live/tvbnews_iphone.m3u8"),
             "@tvbsnews01" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4027/playlist.m3u8"),
             "@ttv_news" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),
             "@ttvlive" to DirectHlsFallback("http://38.64.72.148/hls/modn/list/4013/chunklist1.m3u8"),

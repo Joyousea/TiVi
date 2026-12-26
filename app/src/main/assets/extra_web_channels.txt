@@ -1,10 +1,10 @@
 新闻频道,#genre#
-无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live#https://www.youtube.com/@tvbnewsofficial/videos
+无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/live#https://www.youtube.com/@tvbnewsofficial/streams
 有线新闻 HOY 76,https://www.youtube.com/@HOY76CableNews/live#https://www.youtube.com/@HOY76CableNews/videos
 ViuTV 香港直播,https://www.youtube.com/@ViuTV/live#https://www.youtube.com/@ViuTV/videos
 台视新闻 TTV News,https://www.youtube.com/@TTV_NEWS/live#https://www.youtube.com/@TTVLIVE/live
 中视新闻 CTV News,https://www.youtube.com/@chinatvnews/live#https://www.youtube.com/@chinatvnews/videos
-华视新闻 CTS News,https://www.youtube.com/@CtsTw/live#https://www.youtube.com/@CtsTw/videos
+华视新闻 CTS News,https://www.youtube.com/@CtsTw/live#https://www.youtube.com/@CtsTw/streams#https://www.youtube.com/watch?v=wM0g8EoUZ_E
 年代新闻 Era News,https://www.youtube.com/@年代新聞CH50/live#https://www.youtube.com/@年代新聞CH50/videos
 壹电视 NextTV,https://www.youtube.com/@壹電視NEXTTV/live#https://www.youtube.com/@壹電視NEXTTV/videos
 Al Jazeera Live（YT）,https://www.youtube.com/@AlJazeeraEnglish/live#https://www.youtube.com/@AlJazeeraEnglish/videos

@@ -12,9 +12,11 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
@@ -84,6 +86,9 @@ class ExoPlayerController(
 
     private var hasAutoFallenBackToSoftware: Boolean = false
     private var resizeModeIndex: Int = 0
+    @Volatile
+    private var maxVideoHeightOverride: Int? = null
+    private var trackSelectorRef: DefaultTrackSelector? = null
 
     private var exoPlayer: ExoPlayer = createExoPlayer(useSoftwareDecoder)
 
@@ -197,11 +202,13 @@ class ExoPlayerController(
                 return
             }
 
-            // Fallback retry once without explicit MIME type so DefaultExtractorsFactory can probe raw streams (e.g. extensionless TS)
+            // Fallback retry once without explicit MIME type so DefaultExtractorsFactory can probe raw streams (e.g. extensionless TS).
+            // Skip retrying when an explicit HLS manifest URL returned non-#EXTM3U content (e.g. HTML error/block page) so failover is instant.
             if (!hasRetriedWithoutMimeType &&
                 activeMimeType != null &&
                 activeResolvedUrl.isNotBlank() &&
-                shouldFallbackWithoutMimeType(error)
+                shouldFallbackWithoutMimeType(error) &&
+                !isMalformedExplicitHlsResponse(activeResolvedUrl, error)
             ) {
                 hasRetriedWithoutMimeType = true
                 activeMimeType = null
@@ -259,7 +266,7 @@ class ExoPlayerController(
             .setEnableDecoderFallback(true)
             .setMediaCodecSelector(codecSelector)
             .setExtensionRendererMode(resolveExtensionRendererMode(preferSoftware))
-        val (maxW, maxH) = resolveAdaptiveVideoCap(isProbablyEmulator())
+        val (maxW, maxH) = computeEffectiveVideoCap(isProbablyEmulator(), maxVideoHeightOverride)
         val trackSelector = DefaultTrackSelector(appContext).apply {
             setParameters(
                 buildUponParameters()
@@ -280,6 +287,7 @@ class ExoPlayerController(
                     .setTunnelingEnabled(false)
             )
         }
+        trackSelectorRef = trackSelector
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ LIVE_MIN_BUFFER_MS,
@@ -332,6 +340,19 @@ class ExoPlayerController(
         AspectRatioFrameLayout.RESIZE_MODE_FILL -> "fill"
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "cover"
         else -> "contain"
+    }
+
+    /** Applies or clears a maximum video height override (used for YouTube quality selection). */
+    fun setMaxVideoHeightOverride(maxHeight: Int?) {
+        maxVideoHeightOverride = maxHeight
+        mainHandler.post {
+            val ts = trackSelectorRef ?: return@post
+            val (maxW, maxH) = computeEffectiveVideoCap(isProbablyEmulator(), maxHeight)
+            ts.setParameters(
+                ts.buildUponParameters()
+                    .setMaxVideoSize(maxW, maxH)
+            )
+        }
     }
 
     fun toggleDecoderMode(): String {
@@ -808,6 +829,9 @@ class ExoPlayerController(
             ) {
                 return C.TIME_UNSET
             }
+            if (isNonRetryableParserError(exception)) {
+                return C.TIME_UNSET
+            }
             if (loadErrorInfo.errorCount > MAX_TRANSIENT_RETRIES) {
                 return C.TIME_UNSET
             }
@@ -854,6 +878,25 @@ class ExoPlayerController(
             else -> false
         }
 
+        fun isNonRetryableParserError(error: Throwable?): Boolean {
+            if (error == null) return false
+            if (error is UnrecognizedInputFormatException) return true
+            if (error is ParserException) return true
+            val msg = error.message.orEmpty()
+            return msg.contains("does not start with the #EXTM3U header", ignoreCase = true) ||
+                msg.contains("Input does not start", ignoreCase = true)
+        }
+
+        fun isMalformedExplicitHlsResponse(url: String, error: PlaybackException): Boolean {
+            val lowerUrl = url.lowercase()
+            val explicitHls = lowerUrl.contains(".m3u8") || lowerUrl.contains("manifest.googlevideo.com")
+            if (!explicitHls) return false
+            val cause = error.cause
+            val msg = (cause?.message.orEmpty() + " " + error.message.orEmpty())
+            return msg.contains("does not start with the #EXTM3U header", ignoreCase = true) ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+        }
+
         fun computeFastRetryDelayMs(errorCount: Int): Long = when {
             errorCount <= 1 -> 250L
             else -> 600L
@@ -861,6 +904,19 @@ class ExoPlayerController(
 
         fun resolveAdaptiveVideoCap(isEmulator: Boolean): Pair<Int, Int> {
             return if (isEmulator) 1280 to 720 else 1920 to 1080
+        }
+
+        fun computeEffectiveVideoCap(isEmulator: Boolean, overrideMaxHeight: Int?): Pair<Int, Int> {
+            val (baseW, baseH) = resolveAdaptiveVideoCap(isEmulator)
+            if (overrideMaxHeight == null || overrideMaxHeight <= 0) return baseW to baseH
+            val targetH = overrideMaxHeight.coerceIn(240, baseH)
+            val targetW = when {
+                targetH <= 360 -> 640
+                targetH <= 480 -> 854
+                targetH <= 720 -> 1280
+                else -> baseW
+            }.coerceAtMost(baseW)
+            return targetW to targetH
         }
 
         fun isBehindLiveWindowError(error: PlaybackException): Boolean {
@@ -1038,14 +1094,26 @@ class ExoPlayerController(
                 withoutQuery
             }.lowercase()
 
-            if (withoutFragment.lowercase().contains("m3u8")) {
+            val lowerFull = withoutFragment.lowercase()
+            if (lowerFull.contains("m3u8")) {
                 return MimeTypes.APPLICATION_M3U8
+            }
+
+            if (lowerFull.contains("googlevideo.com") &&
+                (lowerFull.contains("/videoplayback") || lowerFull.contains("mime=video"))
+            ) {
+                return null
             }
 
             val isExplicitSingleFile = path.endsWith(".mp4") ||
                 path.endsWith(".mkv") ||
                 path.endsWith(".ts") ||
-                path.endsWith(".flv")
+                path.endsWith(".flv") ||
+                path.endsWith(".webm") ||
+                path.endsWith(".mov") ||
+                path.endsWith(".m4a") ||
+                path.endsWith(".aac") ||
+                path.endsWith(".mp3")
             if (isExplicitSingleFile) {
                 return null
             }
@@ -1078,6 +1146,10 @@ class ExoPlayerController(
                     404 -> "流地址失效 (404)"
                     else -> "HTTP ${cause.responseCode} 访问失败"
                 }
+            }
+            val causeMsg = cause?.message.orEmpty()
+            if (causeMsg.contains("does not start with the #EXTM3U header", ignoreCase = true)) {
+                return "流格式异常（源站返回非视频内容）"
             }
             return when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,

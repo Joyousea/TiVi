@@ -292,6 +292,60 @@
                 android:textStyle="bold" />
 
             <View
+                android:id="@+id/dividerQuickYtQuality"
+                android:layout_width="0.75dp"
+                android:layout_height="14dp"
+                android:background="@color/tivi_divider"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnQuickYtQuality"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:fontFamily="@font/inter"
+                android:foreground="?attr/selectableItemBackgroundBorderless"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="9dp"
+                android:text="720p"
+                android:textAllCaps="false"
+                android:textColor="@color/white"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <View
+                android:id="@+id/dividerQuickPlaylist"
+                android:layout_width="0.75dp"
+                android:layout_height="14dp"
+                android:background="@color/tivi_divider"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnQuickPlaylist"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@android:color/transparent"
+                android:focusable="false"
+                android:focusableInTouchMode="false"
+                android:fontFamily="@font/inter"
+                android:foreground="?attr/selectableItemBackgroundBorderless"
+                android:maxLines="1"
+                android:minHeight="48dp"
+                android:minWidth="48dp"
+                android:paddingHorizontal="9dp"
+                android:text="选集"
+                android:textAllCaps="false"
+                android:textColor="@color/tivi_accent_blue_soft"
+                android:textSize="12sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
+            <View
                 android:layout_width="0.75dp"
                 android:layout_height="14dp"
                 android:background="@color/tivi_divider" />
@@ -1698,7 +1752,7 @@
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnManageRecord"
+                                    android:nextFocusDown="@id/btnManageYtQuality"
                                     android:nextFocusRight="@id/btnManagePip"
                                     android:nextFocusUp="@id/btnManageWebRender"
                                     android:paddingHorizontal="6dp"
@@ -1720,7 +1774,7 @@
                                     android:fontFamily="@font/inter"
                                     android:maxLines="1"
                                     android:minHeight="48dp"
-                                    android:nextFocusDown="@id/btnManageDvrLibrary"
+                                    android:nextFocusDown="@id/btnManagePlaylist"
                                     android:nextFocusLeft="@id/btnManageMute"
                                     android:nextFocusRight="@id/btnSyncNow"
                                     android:nextFocusUp="@id/btnManageWebSniff"
@@ -1729,6 +1783,57 @@
                                     android:textAllCaps="false"
                                     android:textColor="@color/selector_apple_button_text"
                                     android:textSize="11.5sp"
+                                    android:textStyle="bold" />
+                            </LinearLayout>
+
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="6dp"
+                                android:orientation="horizontal">
+
+                                <Button
+                                    android:id="@+id/btnManageYtQuality"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_focus_button"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnManageRecord"
+                                    android:nextFocusRight="@id/btnManagePlaylist"
+                                    android:nextFocusUp="@id/btnManageMute"
+                                    android:paddingHorizontal="6dp"
+                                    android:text="YT 画质：自动"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11sp"
+                                    android:textStyle="bold" />
+
+                                <Button
+                                    android:id="@+id/btnManagePlaylist"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="6dp"
+                                    android:layout_weight="1"
+                                    android:background="@drawable/bg_focus_button"
+                                    android:ellipsize="end"
+                                    android:focusable="true"
+                                    android:fontFamily="@font/inter"
+                                    android:maxLines="1"
+                                    android:minHeight="48dp"
+                                    android:nextFocusDown="@id/btnManageDvrLibrary"
+                                    android:nextFocusLeft="@id/btnManageYtQuality"
+                                    android:nextFocusRight="@id/btnSyncNow"
+                                    android:nextFocusUp="@id/btnManagePip"
+                                    android:paddingHorizontal="6dp"
+                                    android:text="YT 选集"
+                                    android:textAllCaps="false"
+                                    android:textColor="@color/selector_apple_button_text"
+                                    android:textSize="11sp"
                                     android:textStyle="bold" />
                             </LinearLayout>
 
@@ -1751,7 +1856,7 @@
                                     android:minHeight="48dp"
                                     android:nextFocusDown="@id/btnSleepOff"
                                     android:nextFocusRight="@id/btnManageDvrLibrary"
-                                    android:nextFocusUp="@id/btnManageMute"
+                                    android:nextFocusUp="@id/btnManageYtQuality"
                                     android:paddingHorizontal="6dp"
                                     android:text="● 即时录制"
                                     android:textAllCaps="false"
@@ -1774,7 +1879,7 @@
                                     android:nextFocusDown="@id/btnSleep30"
                                     android:nextFocusLeft="@id/btnManageRecord"
                                     android:nextFocusRight="@id/btnSyncNow"
-                                    android:nextFocusUp="@id/btnManagePip"
+                                    android:nextFocusUp="@id/btnManagePlaylist"
                                     android:paddingHorizontal="6dp"
                                     android:text="录制库 / 存储"
                                     android:textAllCaps="false"

@@ -40,6 +40,50 @@ class YouTubeStreamResolver(
     private val httpClient: OkHttpClient = buildDefaultClient(),
     private val cookieProvider: (String) -> String? = { null }
 ) {
+    enum class YouTubeQualityPref(
+        val key: String,
+        val ytQuality: String,
+        val maxHeight: Int,
+        val shortLabel: String,
+        val displayLabel: String
+    ) {
+        AUTO("auto", "auto", 0, "自动", "自动（手机/平板默认 720p，TV 端默认 1080p）"),
+        Q_1080P("hd1080", "hd1080", 1080, "1080p", "1080p 高清"),
+        Q_720P("hd720", "hd720", 720, "720p", "720p 流畅"),
+        Q_480P("large", "large", 480, "480p", "480p 标清"),
+        Q_360P("medium", "medium", 360, "360p", "360p 省流");
+
+        companion object {
+            fun fromKey(key: String?): YouTubeQualityPref {
+                return values().firstOrNull { it.key.equals(key, ignoreCase = true) } ?: AUTO
+            }
+
+            fun resolveEffective(pref: YouTubeQualityPref, isTv: Boolean): YouTubeQualityPref {
+                return if (pref == AUTO) {
+                    if (isTv) Q_1080P else Q_720P
+                } else {
+                    pref
+                }
+            }
+        }
+    }
+
+    data class YouTubeVideoItem(
+        val videoId: String,
+        val title: String,
+        val durationText: String = "",
+        val metaText: String = "",
+        val isLive: Boolean = false
+    ) {
+        fun watchUrl(): String = buildWatchUrl(videoId)
+    }
+
+    data class YouTubePlaylistInfo(
+        val title: String,
+        val sourceUrl: String,
+        val videos: List<YouTubeVideoItem>
+    )
+
     data class ParsedVideo(
         val videoId: String,
         val isLive: Boolean,
@@ -173,6 +217,21 @@ class YouTubeStreamResolver(
         deriveFallbackTitle(normalized)
     }
 
+    /**
+     * Fetches selectable videos from a YouTube playlist or channel /videos /streams URL
+     * (e.g. https://www.youtube.com/@bbc/videos or https://www.youtube.com/playlist?list=...).
+     */
+    suspend fun fetchVideoList(rawUrl: String, maxItems: Int = 40): YouTubePlaylistInfo? = withContext(Dispatchers.IO) {
+        val normalized = normalizeYouTubeUrl(rawUrl)
+        if (!isYouTubeUrl(normalized)) return@withContext null
+        val targetUrl = encodeYouTubeUrl(normalized)
+        val html = fetchHtmlBounded(targetUrl) ?: return@withContext null
+        if (html.isBlank()) return@withContext null
+        harvestVisitorData(html)
+        val fallbackTitle = deriveFallbackTitle(normalized)
+        extractPlaylistFromHtml(html, normalized, fallbackTitle, maxItems)
+    }
+
     private fun readYouTubeCookie(): String = runCatching {
         cookieProvider("https://www.youtube.com").orEmpty().trim()
     }.getOrDefault("")
@@ -226,16 +285,34 @@ class YouTubeStreamResolver(
     }.getOrNull()
 
     private fun resolveChannelVideo(rawUrl: String): ParsedVideo? {
+        val withoutQuery = rawUrl.trim().substringBefore('?').substringBefore('#').trimEnd('/')
+        val wantsLive = LIVE_TAIL_REGEX.containsMatchIn(withoutQuery) ||
+            STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery)
         val candidates = buildList {
             add(rawUrl)
             addAll(buildChannelFallbackUrls(rawUrl))
         }.distinct()
 
+        // First pass: for /live or /streams URLs, strictly pick ONLY genuinely live broadcasts
+        // so news channels like CTS/TVB never accidentally fall onto a random clip or promo.
+        if (wantsLive) {
+            val liveCandidates = candidates.filterNot { VIDEOS_TAIL_REGEX.containsMatchIn(it.substringBefore('?').trimEnd('/')) }
+            for (candidate in liveCandidates) {
+                val html = fetchHtmlBounded(encodeYouTubeUrl(candidate))
+                if (!html.isNullOrBlank()) {
+                    harvestVisitorData(html)
+                    extractVideoIdFromHtml(html, preferLiveOnly = true)?.let { return it }
+                }
+            }
+            // Do not silently substitute a random VOD upload from /videos when the user asked for /live.
+            return null
+        }
+
         for (candidate in candidates) {
             val html = fetchHtmlBounded(encodeYouTubeUrl(candidate))
             if (!html.isNullOrBlank()) {
                 harvestVisitorData(html)
-                extractVideoIdFromHtml(html)?.let { return it }
+                extractVideoIdFromHtml(html, preferLiveOnly = false)?.let { return it }
             }
         }
         return null
@@ -491,6 +568,11 @@ class YouTubeStreamResolver(
         private val WEB_CMD_WATCH_REGEX = Regex(
             """"webCommandMetadata"\s*:\s*\{"url"\s*:\s*"/watch\?v=([a-zA-Z0-9_-]{11})"""
         )
+        private val PLAYLIST_PARAM_REGEX = Regex("""[?&]list=([a-zA-Z0-9_-]{2,})""")
+        private val LIVE_TITLE_BONUS_REGEX = Regex(
+            """(?:24\s*小時|24\s*小时|24\s*h|live|直播|新聞台|新闻台|news\s*live|on\s*air|即時新聞|即时新闻)""",
+            RegexOption.IGNORE_CASE
+        )
         private val VISITOR_DATA_REGEX = Regex(
             """"(?:VISITOR_DATA|visitorData)"\s*:\s*"([^"]{16,256})""""
         )
@@ -662,7 +744,27 @@ class YouTubeStreamResolver(
                 lower.contains("/user/") ||
                 lower.contains("/live") ||
                 lower.contains("/videos") ||
-                lower.contains("/streams")
+                lower.contains("/streams") ||
+                lower.contains("/playlist")
+        }
+
+        /**
+         * Returns true when the URL represents a browsable YouTube list/collection of videos
+         * (e.g. youtube.com/@bbc/videos, youtube.com/@bbc/streams, /playlist?list=..., watch?v=...&list=...).
+         */
+        fun isYouTubePlaylistOrVideosUrl(rawUrl: String): Boolean {
+            if (!isYouTubeUrl(rawUrl)) return false
+            val trimmed = rawUrl.trim()
+            val withoutQuery = trimmed.substringBefore('?').substringBefore('#').trimEnd('/')
+            if (trimmed.contains("/playlist", ignoreCase = true) && PLAYLIST_PARAM_REGEX.containsMatchIn(trimmed)) {
+                return true
+            }
+            if (PLAYLIST_PARAM_REGEX.containsMatchIn(trimmed)) {
+                val listId = PLAYLIST_PARAM_REGEX.find(trimmed)?.groupValues?.getOrNull(1).orEmpty()
+                if (listId.isNotBlank() && !listId.startsWith("RD")) return true
+            }
+            return VIDEOS_TAIL_REGEX.containsMatchIn(withoutQuery) ||
+                STREAMS_TAIL_REGEX.containsMatchIn(withoutQuery)
         }
 
         /** Extracts all unique YouTube URLs found in arbitrary share text or multi-line paste. */
@@ -824,9 +926,279 @@ class YouTubeStreamResolver(
             }
         }
 
-        fun extractVideoIdFromHtml(html: String): ParsedVideo? {
+        /** Extracts a balanced top-level JSON object starting right after the given marker substring. */
+        fun extractBalancedJsonObject(html: String, marker: String): String? {
+            if (html.isBlank()) return null
+            val markerIdx = html.indexOf(marker)
+            if (markerIdx < 0) return null
+            val openIdx = html.indexOf('{', markerIdx + marker.length)
+            if (openIdx < 0) return null
+            var depth = 0
+            var inString = false
+            var escaped = false
+            for (i in openIdx until html.length) {
+                val ch = html[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (ch == '\\') {
+                        escaped = true
+                    } else if (ch == '"') {
+                        inString = false
+                    }
+                } else {
+                    when (ch) {
+                        '"' -> inString = true
+                        '{' -> depth += 1
+                        '}' -> {
+                            depth -= 1
+                            if (depth == 0) {
+                                return html.substring(openIdx, i + 1)
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        private fun readYtText(obj: JSONObject?, key: String): String {
+            if (obj == null) return ""
+            val node = obj.opt(key) ?: return ""
+            return when (node) {
+                is String -> node.trim()
+                is JSONObject -> {
+                    val simple = node.optString("simpleText").trim()
+                    if (simple.isNotBlank()) return simple
+                    val runs = node.optJSONArray("runs")
+                    if (runs != null) {
+                        buildString {
+                            for (i in 0 until runs.length()) {
+                                val part = runs.optJSONObject(i)?.optString("text").orEmpty()
+                                append(part)
+                            }
+                        }.trim()
+                    } else ""
+                }
+                else -> ""
+            }
+        }
+
+        private fun isRendererLive(renderer: JSONObject): Boolean {
+            if (renderer.has("upcomingEventData")) return false
+            val overlays = renderer.optJSONArray("thumbnailOverlays")
+            if (overlays != null) {
+                for (i in 0 until overlays.length()) {
+                    val status = overlays.optJSONObject(i)?.optJSONObject("thumbnailOverlayTimeStatusRenderer") ?: continue
+                    val style = status.optString("style")
+                    if (style.equals("UPCOMING", ignoreCase = true)) return false
+                    if (style.equals("LIVE", ignoreCase = true)) return true
+                }
+            }
+            val badges = renderer.optJSONArray("badges")
+            if (badges != null) {
+                for (i in 0 until badges.length()) {
+                    val br = badges.optJSONObject(i)?.optJSONObject("metadataBadgeRenderer") ?: continue
+                    val style = br.optString("style")
+                    if (style.equals("BADGE_STYLE_TYPE_LIVE_NOW", ignoreCase = true)) return true
+                    val label = br.optString("label").uppercase(Locale.ROOT)
+                    if (label == "LIVE" || label == "直播中" || label == "直播") return true
+                }
+            }
+            if (renderer.optBoolean("isLive", false)) return true
+            return false
+        }
+
+        private fun isRendererUpcoming(renderer: JSONObject): Boolean {
+            if (renderer.has("upcomingEventData")) return true
+            val overlays = renderer.optJSONArray("thumbnailOverlays") ?: return false
+            for (i in 0 until overlays.length()) {
+                val style = overlays.optJSONObject(i)
+                    ?.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                    ?.optString("style")
+                    .orEmpty()
+                if (style.equals("UPCOMING", ignoreCase = true)) return true
+            }
+            return false
+        }
+
+        private fun collectVideoRenderers(node: Any?, out: MutableList<JSONObject>, maxDepth: Int = 24) {
+            if (node == null || maxDepth <= 0) return
+            when (node) {
+                is JSONObject -> {
+                    val keys = listOf(
+                        "videoRenderer",
+                        "gridVideoRenderer",
+                        "playlistVideoRenderer",
+                        "playlistPanelVideoRenderer",
+                        "videoWithContextRenderer"
+                    )
+                    for (k in keys) {
+                        val r = node.optJSONObject(k)
+                        if (r != null) {
+                            val vid = r.optString("videoId").trim()
+                            if (VIDEO_ID_REGEX.matches(vid)) {
+                                out.add(r)
+                            }
+                        }
+                    }
+                    val richContent = node.optJSONObject("richItemRenderer")?.optJSONObject("content")
+                    if (richContent != null) {
+                        collectVideoRenderers(richContent, out, maxDepth - 1)
+                        return
+                    }
+                    val it = node.keys()
+                    while (it.hasNext()) {
+                        val key = it.next()
+                        if (key in keys) continue
+                        val child = node.opt(key)
+                        if (child is JSONObject || child is JSONArray) {
+                            collectVideoRenderers(child, out, maxDepth - 1)
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        val child = node.opt(i)
+                        if (child is JSONObject || child is JSONArray) {
+                            collectVideoRenderers(child, out, maxDepth - 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        /**
+         * Parses a YouTube playlist or channel videos/streams HTML page into selectable video items.
+         */
+        fun extractPlaylistFromHtml(
+            html: String,
+            sourceUrl: String,
+            fallbackTitle: String = "YouTube 视频列表",
+            maxItems: Int = 40
+        ): YouTubePlaylistInfo? {
+            if (html.isBlank()) return null
+            val limit = maxItems.coerceIn(1, 100)
+            val videos = mutableListOf<YouTubeVideoItem>()
+            val seenIds = LinkedHashSet<String>()
+
+            val title = extractTitleFromHtml(html) ?: fallbackTitle
+            val initDataStr = extractBalancedJsonObject(html, "var ytInitialData =")
+                ?: extractBalancedJsonObject(html, "window[\"ytInitialData\"] =")
+                ?: extractBalancedJsonObject(html, "ytInitialData =")
+
+            if (!initDataStr.isNullOrBlank()) {
+                val root = runCatching { JSONObject(initDataStr) }.getOrNull()
+                if (root != null) {
+                    val renderers = mutableListOf<JSONObject>()
+                    collectVideoRenderers(root, renderers)
+                    for (r in renderers) {
+                        if (videos.size >= limit) break
+                        val vid = r.optString("videoId").trim()
+                        if (!VIDEO_ID_REGEX.matches(vid) || !seenIds.add(vid)) continue
+                        if (isRendererUpcoming(r)) continue
+                        val itemTitle = readYtText(r, "title").ifBlank { "YouTube 视频 ($vid)" }
+                        val isLive = isRendererLive(r)
+                        val duration = if (isLive) "直播中" else readYtText(r, "lengthText")
+                        val published = readYtText(r, "publishedTimeText")
+                        val owner = readYtText(r, "ownerText").ifBlank { readYtText(r, "shortBylineText") }
+                        val meta = listOf(owner, published).filter { it.isNotBlank() }.joinToString(" · ")
+                        videos.add(
+                            YouTubeVideoItem(
+                                videoId = vid,
+                                title = cleanTitle(itemTitle),
+                                durationText = cleanTitle(duration),
+                                metaText = cleanTitle(meta),
+                                isLive = isLive
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Fallback regex scan if ytInitialData wasn't present in expected format
+            if (videos.isEmpty()) {
+                val fallbackMatches = VIDEO_RENDERER_REGEX.findAll(html)
+                for (m in fallbackMatches) {
+                    if (videos.size >= limit) break
+                    val vid = m.groupValues.getOrNull(1).orEmpty()
+                    if (!VIDEO_ID_REGEX.matches(vid) || !seenIds.add(vid)) continue
+                    videos.add(YouTubeVideoItem(videoId = vid, title = "YouTube 视频 ($vid)"))
+                }
+            }
+
+            if (videos.isEmpty()) return null
+            return YouTubePlaylistInfo(title = cleanTitle(title).ifBlank { fallbackTitle }, sourceUrl = sourceUrl, videos = videos)
+        }
+
+        fun extractVideoIdFromHtml(html: String, preferLiveOnly: Boolean = false): ParsedVideo? {
             if (html.isBlank()) return null
 
+            // 1) Inspect ytInitialPlayerResponse directly when YouTube returns a watch/live page
+            val playerJsonStr = extractBalancedJsonObject(html, "var ytInitialPlayerResponse =")
+                ?: extractBalancedJsonObject(html, "ytInitialPlayerResponse =")
+            if (!playerJsonStr.isNullOrBlank()) {
+                runCatching { JSONObject(playerJsonStr) }.getOrNull()?.let { pr ->
+                    val status = pr.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                    val vd = pr.optJSONObject("videoDetails")
+                    val vid = vd?.optString("videoId")?.trim().orEmpty()
+                    val isLive = vd?.optBoolean("isLive", false) == true ||
+                        pr.optJSONObject("microformat")
+                            ?.optJSONObject("playerMicroformatRenderer")
+                            ?.optJSONObject("liveBroadcastDetails")
+                            ?.optBoolean("isLiveNow", false) == true
+                    if (VIDEO_ID_REGEX.matches(vid) && (status.isBlank() || status.equals("OK", true))) {
+                        if (!preferLiveOnly || isLive) {
+                            return ParsedVideo(vid, isLive = isLive, source = "playerResponse")
+                        }
+                    }
+                }
+            }
+
+            // 2) Inspect ytInitialData JSON tree accurately (prevents cross-object regex matching wrong clips!)
+            val initDataStr = extractBalancedJsonObject(html, "var ytInitialData =")
+                ?: extractBalancedJsonObject(html, "window[\"ytInitialData\"] =")
+                ?: extractBalancedJsonObject(html, "ytInitialData =")
+            if (!initDataStr.isNullOrBlank()) {
+                runCatching { JSONObject(initDataStr) }.getOrNull()?.let { root ->
+                    val cveId = root.optJSONObject("currentVideoEndpoint")
+                        ?.optJSONObject("watchEndpoint")
+                        ?.optString("videoId")
+                        ?.trim()
+                        .orEmpty()
+                    if (VIDEO_ID_REGEX.matches(cveId)) {
+                        return ParsedVideo(cveId, isLive = true, source = "currentVideoEndpoint")
+                    }
+                    val renderers = mutableListOf<JSONObject>()
+                    collectVideoRenderers(root, renderers)
+                    val liveCandidates = renderers.filter { isRendererLive(it) }
+                    if (liveCandidates.isNotEmpty()) {
+                        // Prefer 24H/main live news broadcasts over secondary special-event streams
+                        val best = liveCandidates.maxByOrNull { r ->
+                            val t = readYtText(r, "title")
+                            var score = 0
+                            if (LIVE_TITLE_BONUS_REGEX.containsMatchIn(t)) score += 10
+                            if (t.contains("24")) score += 8
+                            if (t.contains("直播") || t.contains("LIVE", true)) score += 5
+                            if (t.contains("新聞") || t.contains("新闻") || t.contains("News", true)) score += 4
+                            score
+                        }
+                        val bestId = best?.optString("videoId")?.trim().orEmpty()
+                        if (VIDEO_ID_REGEX.matches(bestId)) {
+                            return ParsedVideo(bestId, isLive = true, source = "ytInitialDataLive")
+                        }
+                    }
+                    if (!preferLiveOnly) {
+                        val firstVod = renderers.firstOrNull { !isRendererUpcoming(it) }
+                        val vid = firstVod?.optString("videoId")?.trim().orEmpty()
+                        if (VIDEO_ID_REGEX.matches(vid)) {
+                            return ParsedVideo(vid, isLive = false, source = "ytInitialDataVod")
+                        }
+                    }
+                }
+            }
+
+            // 3) Lightweight regex fallbacks for partial HTML snippets (and existing unit tests)
             CURRENT_VIDEO_ENDPOINT_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { id ->
                 return ParsedVideo(id, isLive = true, source = "currentVideoEndpoint")
             }
@@ -834,11 +1206,15 @@ class YouTubeStreamResolver(
                 return ParsedVideo(id, isLive = true, source = "canonical")
             }
             ITEMPROP_VIDEO_ID_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { id ->
-                return ParsedVideo(id, isLive = html.contains("\"isLive\":true"), source = "itemprop")
+                val isLive = html.contains("\"isLive\":true") || html.contains("\"isLiveNow\":true")
+                if (!preferLiveOnly || isLive) {
+                    return ParsedVideo(id, isLive = isLive, source = "itemprop")
+                }
             }
             LIVE_BADGE_VIDEO_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { id ->
                 return ParsedVideo(id, isLive = true, source = "liveBadge")
             }
+            if (preferLiveOnly) return null
             VIDEO_RENDERER_REGEX.find(html)?.groupValues?.getOrNull(1)?.let { id ->
                 return ParsedVideo(id, isLive = false, source = "videoRenderer")
             }
@@ -851,7 +1227,12 @@ class YouTubeStreamResolver(
         fun extractHlsManifestFromInnerTubeJson(jsonText: String): String? =
             extractBestStreamUrlFromInnerTubeJson(jsonText, preferLive = true)
 
-        fun extractBestStreamUrlFromInnerTubeJson(jsonText: String, preferLive: Boolean = false): String? = runCatching {
+        fun extractBestStreamUrlFromInnerTubeJson(
+            jsonText: String,
+            preferLive: Boolean = false,
+            maxHeight: Int = 1080
+        ): String? = runCatching {
+            val capHeight = maxHeight.coerceIn(360, 1080)
             val root = JSONObject(jsonText)
             val status = root.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
             if (!status.equals("OK", ignoreCase = true)) return@runCatching null
@@ -875,14 +1256,14 @@ class YouTubeStreamResolver(
                 val height = item.optInt("height", 0)
                 val isAvc = mime.contains("avc1") || mime.contains("h264") || !mime.contains("codecs=")
                 if (isAvc) {
-                    if (height in (bestAvcHeight + 1)..1080) {
+                    if (height in (bestAvcHeight + 1)..capHeight) {
                         bestAvcHeight = height
                         bestAvcUrl = url
                     } else if (bestAvcUrl == null) {
                         bestAvcUrl = url
                     }
                 } else {
-                    if (height in (fallbackHeight + 1)..1080) {
+                    if (height in (fallbackHeight + 1)..capHeight) {
                         fallbackHeight = height
                         fallbackUrl = url
                     } else if (fallbackUrl == null) {

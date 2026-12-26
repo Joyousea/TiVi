@@ -118,6 +118,7 @@ class MainActivity : AppCompatActivity() {
     private var curtainGeneration = 0L
     private val previewUpdateRunnable = Runnable { refreshImportPreview() }
     private val youtubeMetaResolver by lazy { YouTubeStreamResolver() }
+    private val lastPlaylistUrlByChannelId = HashMap<String, String>()
 
     private val openDocumentLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) handlePickedLocalFile(uri)
@@ -1422,6 +1423,16 @@ class MainActivity : AppCompatActivity() {
             toggleDecoderModeAndNotify()
             resetOsdTimeout()
         }
+        binding.btnQuickYtQuality.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            hideOsdImmediate()
+            showYouTubeQualityPickerDialog()
+        }
+        binding.btnQuickPlaylist.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            hideOsdImmediate()
+            openActiveYouTubePlaylistPicker()
+        }
         binding.btnQuickSource.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
             switchToNextSource()
@@ -1582,6 +1593,15 @@ class MainActivity : AppCompatActivity() {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
             closeManageDialog()
             enterPictureInPictureSafe()
+        }
+        binding.btnManageYtQuality.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.CLOCK_TICK)
+            showYouTubeQualityPickerDialog()
+        }
+        binding.btnManagePlaylist.setOnClickListener {
+            performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
+            closeManageDialog()
+            openActiveYouTubePlaylistPicker()
         }
         binding.btnManageRecord.setOnClickListener {
             performAppleHaptic(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -2283,12 +2303,20 @@ class MainActivity : AppCompatActivity() {
                         allChannels = updated
                         groupEntries = buildGroupEntries(updated, repository.getFavoriteChannelIdsSnapshot())
                         val idx = updated.indexOfFirst { it.id == added.id }
-                        if (idx >= 0) {
-                            playChannelAtIndex(idx)
+                        val firstUrl = added.sources.firstOrNull()?.url.orEmpty()
+                        if (YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(firstUrl)) {
+                            lastPlaylistUrlByChannelId[added.id] = firstUrl
+                            if (idx >= 0) currentChannelIndex = idx
+                            showToast("已保存列表频道：${added.name}，正在获取视频列表…")
+                            openYouTubePlaylistPicker(added, firstUrl)
                         } else {
-                            dualEngine.playChannel(added, 0)
+                            if (idx >= 0) {
+                                playChannelAtIndex(idx)
+                            } else {
+                                dualEngine.playChannel(added, 0)
+                            }
+                            showToast("已添加并播放：${added.name}")
                         }
-                        showToast("已添加并播放：${added.name}")
                     } else {
                         val totalChannels = res.addedChannels.size + res.subChannels
                         val totalSources = res.addedChannels.size + res.subSources
@@ -3321,8 +3349,107 @@ class MainActivity : AppCompatActivity() {
         binding.btnManageWebRender.text = currentWebRenderLabel
         binding.btnManageWebSniff.text = dualEngine.getShortAutoNativeTakeoverLabel()
         binding.btnManageMute.text = if (isMuted) "声音：静音" else "声音：开"
+        val ytQShort = dualEngine.getShortYouTubeQualityLabel()
+        binding.btnManageYtQuality.text = "YT 画质：$ytQShort"
+        binding.btnQuickYtQuality.text = dualEngine.getEffectiveYouTubeQuality().shortLabel
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+        val hasPlaylist = resolvePlaylistUrlForChannel(ch) != null
+        binding.btnManagePlaylist.isEnabled = hasPlaylist
+        binding.btnManagePlaylist.alpha = if (hasPlaylist) 1f else 0.5f
+        binding.btnManagePlaylist.text = if (hasPlaylist) "YT 选集" else "YT 选集（无）"
+        updateQuickYouTubeButtons(ch)
         updateManageDvrUi()
         updateManageTelemetryUi()
+    }
+
+    private fun resolvePlaylistUrlForChannel(channel: Channel?): String? {
+        if (channel == null) return null
+        lastPlaylistUrlByChannelId[channel.id]?.takeIf { it.isNotBlank() }?.let { return it }
+        return channel.sources.firstOrNull {
+            YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(it.url)
+        }?.url
+    }
+
+    private fun updateQuickYouTubeButtons(channel: Channel?) {
+        val isYt = channel?.sources?.any {
+            YouTubeStreamResolver.isYouTubeUrl(it.url) || it.url.contains("googlevideo.com", true)
+        } == true || dualEngine.isActiveChannelYouTube()
+        val hasPlaylist = resolvePlaylistUrlForChannel(channel) != null
+        binding.dividerQuickYtQuality.visibility = if (isYt) View.VISIBLE else View.GONE
+        binding.btnQuickYtQuality.visibility = if (isYt) View.VISIBLE else View.GONE
+        binding.btnQuickYtQuality.text = dualEngine.getEffectiveYouTubeQuality().shortLabel
+        binding.dividerQuickPlaylist.visibility = if (hasPlaylist) View.VISIBLE else View.GONE
+        binding.btnQuickPlaylist.visibility = if (hasPlaylist) View.VISIBLE else View.GONE
+    }
+
+    private fun showYouTubeQualityPickerDialog() {
+        val options = YouTubeStreamResolver.YouTubeQualityPref.values()
+        val currentPref = dualEngine.getYouTubeQualityPref()
+        val checkedIdx = options.indexOf(currentPref).coerceAtLeast(0)
+        val labels = options.map { it.displayLabel }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择 YouTube 画质")
+            .setSingleChoiceItems(labels, checkedIdx) { dialog, which ->
+                val chosen = options.getOrNull(which) ?: return@setSingleChoiceItems
+                val notice = dualEngine.setYouTubeQualityPref(chosen)
+                updateManagePlaybackUi()
+                showToast(notice)
+                dialog.dismiss()
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun openActiveYouTubePlaylistPicker() {
+        val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex)
+        val playlistUrl = resolvePlaylistUrlForChannel(ch)
+        if (ch == null || playlistUrl.isNullOrBlank()) {
+            showToast("当前频道不是 YouTube 播放列表或视频页")
+            return
+        }
+        openYouTubePlaylistPicker(ch, playlistUrl)
+    }
+
+    private fun openYouTubePlaylistPicker(channel: Channel, playlistUrl: String) {
+        lastPlaylistUrlByChannelId[channel.id] = playlistUrl
+        showToast("正在加载视频列表…")
+        lifecycleScope.launch {
+            val info = youtubeMetaResolver.fetchVideoList(playlistUrl, maxItems = 40)
+            if (isFinishing || isDestroyed) return@launch
+            if (info == null || info.videos.isEmpty()) {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(channel.name)
+                    .setMessage("暂时未能解析到可选视频，请确认网络可访问 YouTube，或直接打开网页浏览选择。")
+                    .setPositiveButton("直接打开播放页") { _, _ ->
+                        dualEngine.playChannel(channel, 0)
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+                return@launch
+            }
+            val labels = info.videos.mapIndexed { i, item ->
+                val badge = when {
+                    item.isLive -> "[直播] "
+                    item.durationText.isNotBlank() -> "[${item.durationText}] "
+                    else -> ""
+                }
+                val meta = item.metaText.takeIf { it.isNotBlank() }?.let { "\n$it" }.orEmpty()
+                "${i + 1}. $badge${item.title}$meta"
+            }.toTypedArray()
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("${info.title}（共 ${info.videos.size} 个视频）")
+                .setItems(labels) { _, which ->
+                    val chosen = info.videos.getOrNull(which) ?: return@setItems
+                    lastPlaylistUrlByChannelId[channel.id] = playlistUrl
+                    dualEngine.playTemporaryYouTubeVideo(channel, chosen)
+                }
+                .setNeutralButton("刷新列表") { _, _ ->
+                    openYouTubePlaylistPicker(channel, playlistUrl)
+                }
+                .setNegativeButton("取消", null)
+                .show()
+        }
     }
 
     private fun updateManageTelemetryUi() {
@@ -3785,6 +3912,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvOsdQualityBadge.text = quality.orEmpty()
         binding.tvOsdQualityBadge.visibility = if (quality != null) View.VISIBLE else View.GONE
         updateMuteIconUi()
+        updateQuickYouTubeButtons(channel)
         updateOsdFavoriteIcon(channel.id in repository.getFavoriteChannelIdsSnapshot())
 
         val (currentProgram, _) = repository.getCurrentAndNextProgram(channel)
