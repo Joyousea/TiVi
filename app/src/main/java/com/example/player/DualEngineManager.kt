@@ -583,45 +583,39 @@ class DualEngineManager(
                     !skipSniffCache
                 ) {
                     val hasYtAuth = webController.hasYouTubeLoginCookie()
-                    val directVideoId = YouTubeStreamResolver.extractDirectVideoId(source.url)
-                    // When signed out, NEVER hammer youtubei/v1/player from OkHttp TLS (which triggers IP bot walls).
-                    // Direct video links jump straight into real Chromium WebView in 0ms with full BotGuard attestation!
-                    if (!hasYtAuth && directVideoId != null) {
-                        val instantResolved = YouTubeStreamResolver.ResolvedYouTube(
-                            videoId = directVideoId,
-                            hlsManifestUrl = null,
-                            embedUrl = YouTubeStreamResolver.buildEmbedUrl(directVideoId),
-                            watchUrl = YouTubeStreamResolver.buildWatchUrl(directVideoId),
-                            isLive = source.url.contains("/live/", ignoreCase = true)
-                        )
-                        applyResolvedYouTube(sessionId, channel, sourceIndex, source, instantResolved)
-                        return
-                    }
                     // Synchronous zero-hop path when prewarmed or previously resolved
                     val cachedYt = youtubeResolver.getCached(source.url)
-                    if (cachedYt != null && (hasYtAuth || cachedYt.hlsManifestUrl == null)) {
+                    if (cachedYt != null) {
                         applyResolvedYouTube(sessionId, channel, sourceIndex, source, cachedYt)
                         return
                     }
-                    listener.onOsdNotice(if (hasYtAuth) "正在解析 YouTube 直播流…" else "正在打开 YouTube 播放…")
+                    listener.onOsdNotice(if (hasYtAuth) "正在解析 YouTube 高清直播流…" else "正在解析 YouTube 播放源…")
                     val effHeight = getEffectiveYouTubeQuality().maxHeight
                     youtubeResolveJob = scope.launch {
+                        // Always try InnerTube native HLS/MP4 resolution (ANDROID_VR / IOS / VISIONOS / etc.).
+                        // Anonymous cookies are never sent to native clients (shouldSendCookiesToClient), and
+                        // cooling-down clients are skipped in 0ms without blocking WebView fallback.
                         val resolved = youtubeResolver.resolve(
                             source.url,
                             maxHeight = effHeight,
-                            skipInnerTube = !hasYtAuth
+                            skipInnerTube = false
                         )
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
                             if (resolved == null) {
                                 val ignored = blacklistedSniffUrlsByPage[source.url]?.toSet().orEmpty()
+                                val uaMode = if (source.url.contains("://m.youtube.com/", ignoreCase = true)) {
+                                    WebViewController.UserAgentMode.MOBILE
+                                } else {
+                                    WebViewController.UserAgentMode.DESKTOP
+                                }
                                 webController.load(
                                     sessionId = sessionId,
                                     source = source,
                                     enableStreamSniffing = false,
                                     ignoredUrls = ignored,
-                                    preferredUaMode = WebViewController.UserAgentMode.MOBILE
+                                    preferredUaMode = uaMode
                                 )
                                 return@runOnMainImmediate
                             }
@@ -636,7 +630,7 @@ class DualEngineManager(
                     source = source,
                     enableStreamSniffing = autoNativeTakeoverEnabled && !webController.isRawMode,
                     ignoredUrls = ignored,
-                    preferredUaMode = if (YouTubeStreamResolver.isYouTubeUrl(source.url)) {
+                    preferredUaMode = if (source.url.contains("://m.youtube.com/", ignoreCase = true)) {
                         WebViewController.UserAgentMode.MOBILE
                     } else {
                         WebViewController.UserAgentMode.DESKTOP
@@ -653,15 +647,15 @@ class DualEngineManager(
         source: StreamSource,
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
-        // Ordered to match real Android Chromium Client Hints (Sec-CH-UA-Platform: "Android") and preserve cookies:
-        // 1) Mobile m.youtube.com/watch (real aligned mobile UA with '; wv' stripped, full cookies & quality control)
-        // 2) First-party www.youtube.com/embed (preserves real youtube.com cookies, strict-origin-when-cross-origin)
-        // 3) Privacy-enhanced youtube-nocookie.com/embed (bypass when watch/first-party embed hit login walls)
-        // 4) Standard www.youtube.com/watch with aligned mobile UA (last resort, avoids Windows UA mismatch)
+        // 4 genuinely distinct WebView fallback strategies when native InnerTube stream isn't available:
+        // 1) Desktop www.youtube.com/watch?v=...&app=desktop (full player API, works on embed-disabled news channels, previously verified baseline)
+        // 2) First-party www.youtube.com/embed (preserves cookies, lightweight, bypasses /watch bot walls)
+        // 3) Privacy-enhanced youtube-nocookie.com/embed (bypass when first-party embed/watch hit login walls)
+        // 4) Mobile m.youtube.com/watch with aligned mobile UA (last resort)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
         pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
+            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
         )
         val firstPartyEmbedHtml = YouTubeStreamResolver.buildEmbedHtmlWrapper(resolved.videoId, useNoCookie = false)
         if (firstPartyEmbedHtml.isNotBlank()) {
@@ -676,7 +670,7 @@ class DualEngineManager(
             )
         }
         pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
+            YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
         )
 
         if (!resolved.hlsManifestUrl.isNullOrBlank()) {
@@ -756,13 +750,18 @@ class DualEngineManager(
                 )
             }
             is YouTubeFallbackStage.DesktopWatch -> {
-                if (showNotice) listener.onOsdNotice("切换 YouTube 标准播放模式")
+                if (showNotice) listener.onOsdNotice("切换 YouTube 桌面标准播放模式")
+                val desktopUrl = when {
+                    next.watchUrl.contains("app=desktop", ignoreCase = true) -> next.watchUrl
+                    next.watchUrl.contains('?') -> "${next.watchUrl}&app=desktop&persist_app=1"
+                    else -> "${next.watchUrl}?app=desktop&persist_app=1"
+                }
                 webController.load(
                     sessionId = targetSessionId,
-                    source = next.source.copy(url = next.watchUrl, referer = ""),
+                    source = next.source.copy(url = desktopUrl, referer = ""),
                     enableStreamSniffing = false,
                     ignoredUrls = emptySet(),
-                    preferredUaMode = WebViewController.UserAgentMode.MOBILE
+                    preferredUaMode = WebViewController.UserAgentMode.DESKTOP
                 )
             }
         }
@@ -951,10 +950,6 @@ class DualEngineManager(
                 tryStartDirectHlsFallback(channel, currentSourceIndex, currentUrl, sessionCounter.incrementAndGet())
             ) {
                 return
-            }
-            // If watch page demands login, skip DesktopWatch and jump straight to EmbedHtml bypass
-            if (isYtLoginWall) {
-                pendingYoutubeFallbackQueue.removeAll { it is YouTubeFallbackStage.DesktopWatch }
             }
             if (startNextYouTubeFallbackStage(sessionCounter.incrementAndGet(), showNotice = true)) {
                 return

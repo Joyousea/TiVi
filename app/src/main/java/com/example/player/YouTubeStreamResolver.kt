@@ -534,21 +534,27 @@ class YouTubeStreamResolver(
                 }
                 val isHls = resp.streamUrl.contains("manifest.googlevideo.com", true) ||
                     resp.streamUrl.contains(".m3u8", true)
-                val probeOk = shouldAcceptProbedStream(resp.streamUrl, streamHeaders, isHls)
-                if (probeOk) {
-                    clientCooldownUntilMs.remove(client.clientName)
-                    return InnerTubeAttemptResult(
-                        streamUrl = resp.streamUrl,
-                        userAgent = client.userAgent,
-                        streamHeaders = streamHeaders,
-                        requiresLogin = false,
-                        clientName = client.clientName
-                    )
-                } else {
-                    if (!hasAuth) {
-                        clientCooldownUntilMs[client.clientName] = now + CLIENT_COOLDOWN_MS
+                when (probeStream(resp.streamUrl, streamHeaders, isHls)) {
+                    ProbeOutcome.VALID -> {
+                        clientCooldownUntilMs.remove(client.clientName)
+                        return InnerTubeAttemptResult(
+                            streamUrl = resp.streamUrl,
+                            userAgent = client.userAgent,
+                            streamHeaders = streamHeaders,
+                            requiresLogin = false,
+                            clientName = client.clientName
+                        )
                     }
-                    continue
+                    ProbeOutcome.INVALID -> {
+                        if (!hasAuth) {
+                            clientCooldownUntilMs[client.clientName] = now + CLIENT_COOLDOWN_MS
+                        }
+                        continue
+                    }
+                    ProbeOutcome.TRANSIENT_ERROR -> {
+                        // Do not falsely cool down a healthy InnerTube client on a transient CDN timeout.
+                        continue
+                    }
                 }
             }
             if (resp.loginRequired) {
@@ -563,15 +569,17 @@ class YouTubeStreamResolver(
         )
     }
 
+    private enum class ProbeOutcome { VALID, INVALID, TRANSIENT_ERROR }
+
     /**
      * Lightweight reachability & format probe so ExoPlayer never receives a dead 403/HTML
      * googlevideo URL generated without a valid PO token.
      */
-    private fun shouldAcceptProbedStream(
+    private fun probeStream(
         streamUrl: String,
         headers: Map<String, String>,
         isHls: Boolean
-    ): Boolean = runCatching {
+    ): ProbeOutcome = try {
         val reqBuilder = Request.Builder().url(streamUrl).get()
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         if (!isHls) {
@@ -579,22 +587,26 @@ class YouTubeStreamResolver(
         }
         probeClient.newCall(reqBuilder.build()).execute().use { response ->
             val code = response.code
-            if (code !in 200..299) return@use false
+            if (code == 403 || code == 404 || code == 410 || code == 451) return ProbeOutcome.INVALID
+            if (code !in 200..299) return ProbeOutcome.TRANSIENT_ERROR
             val contentType = response.header("Content-Type").orEmpty().lowercase(Locale.ROOT)
-            val body = response.body ?: return@use false
+            val body = response.body ?: return ProbeOutcome.INVALID
             val source = body.source()
             source.request(64)
             val headBytes = minOf(source.buffer.size, 64L)
-            if (headBytes <= 0L) return@use false
+            if (headBytes <= 0L) return ProbeOutcome.INVALID
             val head = source.buffer.readUtf8(headBytes).trimStart()
-            if (isHls) {
+            val valid = if (isHls) {
                 head.startsWith("#EXTM3U")
             } else {
                 val isHtml = contentType.contains("text/html") || head.startsWith("<")
                 !isHtml && (contentType.startsWith("video/") || contentType.contains("octet-stream") || code == 206)
             }
+            if (valid) ProbeOutcome.VALID else ProbeOutcome.INVALID
         }
-    }.getOrDefault(false)
+    } catch (_: Exception) {
+        ProbeOutcome.TRANSIENT_ERROR
+    }
 
     private fun requestInnerTubePlayer(
         videoId: String,
@@ -719,15 +731,15 @@ class YouTubeStreamResolver(
         private const val CACHE_EMBED_TTL_MS = 6L * 60L * 1000L
         private const val CACHE_LOGIN_REQUIRED_TTL_MS = 3L * 60L * 1000L
         private const val CLIENT_COOLDOWN_MS = 5L * 60L * 1000L
-        private const val INNERTUBE_TOTAL_BUDGET_MS = 5_500L
+        private const val INNERTUBE_TOTAL_BUDGET_MS = 8_500L
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val probeClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .connectTimeout(1500, TimeUnit.MILLISECONDS)
-                .readTimeout(1800, TimeUnit.MILLISECONDS)
+                .connectTimeout(3000, TimeUnit.MILLISECONDS)
+                .readTimeout(3500, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
                 .followSslRedirects(true)
                 .build()
@@ -1794,9 +1806,12 @@ class YouTubeStreamResolver(
                           window.TiviAutoBridge.onStreamError(msg);
                         }
                       }
-                      function sendHandshake(f){
+                      function sendHandshake(f, forceMute){
                         try {
                           f.contentWindow.postMessage(JSON.stringify({event:'listening',id:1,channel:'widget'}), '*');
+                          if (forceMute) {
+                            f.contentWindow.postMessage(JSON.stringify({event:'command',func:'mute',args:[]}), '*');
+                          }
                           f.contentWindow.postMessage(JSON.stringify({event:'command',func:'playVideo',args:[]}), '*');
                         } catch(e){}
                       }
@@ -1821,11 +1836,11 @@ class YouTubeStreamResolver(
                       var f = document.getElementById('yt_embed');
                       if(f){
                         f.addEventListener('load', function(){
-                          sendHandshake(f);
+                          sendHandshake(f, false);
                           listenTimer = setInterval(function(){
                             listenTries++;
                             if(notified || errored || listenTries > 12){ stopListen(); return; }
-                            sendHandshake(f);
+                            sendHandshake(f, listenTries === 5);
                           }, 700);
                         });
                       }
