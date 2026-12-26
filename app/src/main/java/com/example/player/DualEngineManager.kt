@@ -346,6 +346,7 @@ class DualEngineManager(
                     }
                     EngineType.WEB -> {
                         if (warmedYoutubeCount < 1 &&
+                            webController.hasYouTubeLoginCookie() &&
                             YouTubeStreamResolver.isYouTubeUrl(bestSrc.url) &&
                             youtubeResolver.getCached(bestSrc.url) == null &&
                             !youtubeResolver.isInnerTubeCoolingDown()
@@ -581,16 +582,35 @@ class DualEngineManager(
                     !webController.isRawMode &&
                     !skipSniffCache
                 ) {
+                    val hasYtAuth = webController.hasYouTubeLoginCookie()
+                    val directVideoId = YouTubeStreamResolver.extractDirectVideoId(source.url)
+                    // When signed out, NEVER hammer youtubei/v1/player from OkHttp TLS (which triggers IP bot walls).
+                    // Direct video links jump straight into real Chromium WebView in 0ms with full BotGuard attestation!
+                    if (!hasYtAuth && directVideoId != null) {
+                        val instantResolved = YouTubeStreamResolver.ResolvedYouTube(
+                            videoId = directVideoId,
+                            hlsManifestUrl = null,
+                            embedUrl = YouTubeStreamResolver.buildEmbedUrl(directVideoId),
+                            watchUrl = YouTubeStreamResolver.buildWatchUrl(directVideoId),
+                            isLive = source.url.contains("/live/", ignoreCase = true)
+                        )
+                        applyResolvedYouTube(sessionId, channel, sourceIndex, source, instantResolved)
+                        return
+                    }
                     // Synchronous zero-hop path when prewarmed or previously resolved
                     val cachedYt = youtubeResolver.getCached(source.url)
-                    if (cachedYt != null) {
+                    if (cachedYt != null && (hasYtAuth || cachedYt.hlsManifestUrl == null)) {
                         applyResolvedYouTube(sessionId, channel, sourceIndex, source, cachedYt)
                         return
                     }
-                    listener.onOsdNotice("正在解析 YouTube 直播流…")
+                    listener.onOsdNotice(if (hasYtAuth) "正在解析 YouTube 直播流…" else "正在打开 YouTube 播放…")
                     val effHeight = getEffectiveYouTubeQuality().maxHeight
                     youtubeResolveJob = scope.launch {
-                        val resolved = youtubeResolver.resolve(source.url, maxHeight = effHeight)
+                        val resolved = youtubeResolver.resolve(
+                            source.url,
+                            maxHeight = effHeight,
+                            skipInnerTube = !hasYtAuth
+                        )
                         runOnMainImmediate {
                             if (sessionId != currentSessionId) return@runOnMainImmediate
                             val activeCh = currentChannel ?: return@runOnMainImmediate
@@ -911,19 +931,18 @@ class DualEngineManager(
         }
 
         val currentUrl = channel.sources.getOrNull(currentSourceIndex)?.url.orEmpty()
-        val isYtRestricted = reason.contains("需验证登录") ||
-            reason.contains("人机验证") ||
-            reason.contains("bot", ignoreCase = true) ||
+        val isYtLoginWall = YouTubeStreamResolver.isExplicitLoginOrBotReason(reason)
+        val isYtRestricted = isYtLoginWall ||
             reason.contains("受限") ||
             reason.contains("禁止嵌入") ||
             reason.contains("Error 150", ignoreCase = true) ||
             reason.contains("Error 152", ignoreCase = true) ||
             reason.contains("Error 153", ignoreCase = true)
-        if (isYtRestricted && (reason.contains("需验证登录") || reason.contains("bot", true) || reason.contains("受限"))) {
+        if (isYtLoginWall) {
             lastYoutubeRestrictedReason = true
         }
 
-        // Advance through queued YouTube bypass stages (m.youtube -> Embed -> www.youtube) before giving up
+        // Advance through queued YouTube bypass stages (m.youtube -> first-party Embed -> nocookie Embed -> www.youtube) before giving up
         if (pendingYoutubeSourceIndex == currentSourceIndex &&
             currentEngineType == EngineType.WEB &&
             pendingYoutubeFallbackQueue.isNotEmpty()
@@ -934,7 +953,7 @@ class DualEngineManager(
                 return
             }
             // If watch page demands login, skip DesktopWatch and jump straight to EmbedHtml bypass
-            if (reason.contains("需验证登录") || reason.contains("bot", true)) {
+            if (isYtLoginWall) {
                 pendingYoutubeFallbackQueue.removeAll { it is YouTubeFallbackStage.DesktopWatch }
             }
             if (startNextYouTubeFallbackStage(sessionCounter.incrementAndGet(), showNotice = true)) {

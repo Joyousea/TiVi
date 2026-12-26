@@ -646,6 +646,12 @@ class DualEngineAndMacroTest {
         assertTrue(yt.isYouTubeSignInRedirect("https://accounts.google.com/v3/signin/identifier?service=youtube"))
         assertFalse(yt.isYouTubeSignInRedirect("https://m.youtube.com/watch?v=gCNeDWCI0vo"))
 
+        assertTrue(yt.isExplicitLoginOrBotReason("YouTube 需验证登录（当前网络受限）"))
+        assertTrue(yt.isExplicitLoginOrBotReason("Sign in to confirm you're not a bot"))
+        assertFalse(yt.isExplicitLoginOrBotReason("YouTube 嵌入受限 (150)"))
+        assertFalse(yt.isExplicitLoginOrBotReason("YouTube 嵌入受限 (2)"))
+        assertFalse(yt.isExplicitLoginOrBotReason("YouTube 禁止嵌入播放 (153)"))
+
         assertFalse(WebViewController.shouldBlockAdHost("https://m.youtube.com/watch?v=gCNeDWCI0vo", "googleads.g.doubleclick.net"))
         assertTrue(WebViewController.shouldBlockAdHost("https://example.com/live", "googleads.g.doubleclick.net"))
 

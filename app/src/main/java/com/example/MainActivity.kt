@@ -3673,7 +3673,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun isYouTubeLoginRestriction(reason: String, channel: Channel): Boolean {
         val hasYtSource = channel.sources.any { com.example.player.YouTubeStreamResolver.isYouTubeUrl(it.url) }
-        return hasYtSource && (reason.contains("需验证登录") || reason.contains("人机验证") || reason.contains("受限"))
+        return hasYtSource && com.example.player.YouTubeStreamResolver.isExplicitLoginOrBotReason(reason)
     }
 
     private fun maybeShowYouTubeUnlockDialog(channel: Channel) {

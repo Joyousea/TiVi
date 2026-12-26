@@ -153,16 +153,24 @@ class YouTubeStreamResolver(
         runCatching { resolve(trimmed) }
     }
 
-    suspend fun resolve(rawUrl: String, maxHeight: Int = 1080): ResolvedYouTube? = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        rawUrl: String,
+        maxHeight: Int = 1080,
+        skipInnerTube: Boolean = false
+    ): ResolvedYouTube? = withContext(Dispatchers.IO) {
         val original = rawUrl.trim()
         val normalized = normalizeYouTubeUrl(original)
         if (!isYouTubeUrl(normalized)) return@withContext null
 
         val now = System.currentTimeMillis()
         (cache[normalized] ?: cache[original])?.let { entry ->
-            if (now <= entry.expiresAtMs) return@withContext entry.resolved
-            cache.remove(normalized)
-            cache.remove(original)
+            if (now <= entry.expiresAtMs && (!skipInnerTube || entry.resolved.hlsManifestUrl == null)) {
+                return@withContext entry.resolved
+            }
+            if (now > entry.expiresAtMs) {
+                cache.remove(normalized)
+                cache.remove(original)
+            }
         }
 
         val parsed: ParsedVideo = extractDirectVideoId(normalized)?.let { directId ->
@@ -170,7 +178,11 @@ class YouTubeStreamResolver(
             ParsedVideo(directId, isLive = looksLive, source = "direct")
         } ?: resolveChannelVideo(normalized) ?: return@withContext null
 
-        val inner = tryFetchInnerTubeStream(parsed.videoId, parsed.isLive, maxHeight)
+        val inner = if (skipInnerTube) {
+            InnerTubeAttemptResult()
+        } else {
+            tryFetchInnerTubeStream(parsed.videoId, parsed.isLive, maxHeight)
+        }
         val result = ResolvedYouTube(
             videoId = parsed.videoId,
             hlsManifestUrl = inner.streamUrl,
@@ -318,24 +330,26 @@ class YouTubeStreamResolver(
         return null
     }
 
-    private fun fetchHtmlBounded(url: String): String? = runCatching {
+    private fun fetchHtmlBounded(url: String, forceConsentCookie: Boolean = false): String? = runCatching {
         val cookie = readYouTubeCookie()
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", ExoPlayerController.DEFAULT_BROWSER_UA)
+            .header("User-Agent", WebViewController.MOBILE_CHROME_UA)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-        if (cookie.isNotBlank()) {
-            val withConsent = if (cookie.contains("CONSENT=", ignoreCase = true)) {
-                cookie
-            } else {
-                "$cookie; CONSENT=YES+cb"
-            }
-            reqBuilder.header("Cookie", withConsent)
-        } else {
-            reqBuilder.header("Cookie", "CONSENT=YES+cb")
+        val cookieToSend = when {
+            forceConsentCookie && cookie.isNotBlank() && !cookie.contains("CONSENT=", true) -> "$cookie; CONSENT=YES+cb"
+            forceConsentCookie && cookie.isBlank() -> "CONSENT=YES+cb"
+            else -> cookie
+        }
+        if (cookieToSend.isNotBlank()) {
+            reqBuilder.header("Cookie", cookieToSend)
         }
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
+            val finalUrl = response.request.url.toString()
+            if (!forceConsentCookie && finalUrl.contains("consent.youtube.com", ignoreCase = true)) {
+                return@use fetchHtmlBounded(url, forceConsentCookie = true)
+            }
             if (!response.isSuccessful) return@use null
             val body = response.body ?: return@use null
             val source = body.source()
@@ -621,6 +635,14 @@ class YouTubeStreamResolver(
             isWebOrEmbedded: Boolean,
             hasAuth: Boolean
         ): Boolean = sendCookies && (isWebOrEmbedded || hasAuth)
+
+        /** Identifies genuine YouTube login/bot-check messages (excludes generic embed error codes). */
+        fun isExplicitLoginOrBotReason(reason: String): Boolean {
+            return reason.contains("需验证登录") ||
+                reason.contains("人机验证") ||
+                reason.contains("not a bot", ignoreCase = true) ||
+                reason.contains("sign in to confirm", ignoreCase = true)
+        }
 
         /** Detects redirects to Google/YouTube sign-in pages so fallback advances immediately. */
         fun isYouTubeSignInRedirect(url: String): Boolean {
