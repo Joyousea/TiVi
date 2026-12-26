@@ -626,15 +626,12 @@ class DualEngineManager(
         source: StreamSource,
         resolved: YouTubeStreamResolver.ResolvedYouTube
     ) {
-        // Ordered for maximum smoothness & zero 花屏 on real Android devices:
-        // 1) First-party www.youtube.com/watch (full optimization script: chat removal, ad skip, quality cap, live-edge jump)
-        // 2) Mobile m.youtube.com/watch (aligned real Chromium mobile UA, '; wv' stripped)
-        // 3) youtube-nocookie.com/embed (last-resort bypass with strict-origin-when-cross-origin, avoids cross-origin iframe tearing when watch works)
+        // Ordered to match real Android Chromium Client Hints (Sec-CH-UA-Platform: "Android") and avoid bot walls:
+        // 1) Mobile m.youtube.com/watch (real aligned mobile UA with '; wv' stripped — matches Sec-CH-UA 100%, lightweight DOM)
+        // 2) youtube-nocookie.com/embed (strict-origin-when-cross-origin bypass with aligned mobile UA if watch page hits login wall)
+        // 3) Desktop www.youtube.com/watch (last resort when both mobile watch & embed fail)
         pendingYoutubeSourceIndex = sourceIndex
         pendingYoutubeFallbackQueue.clear()
-        pendingYoutubeFallbackQueue.addLast(
-            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
-        )
         pendingYoutubeFallbackQueue.addLast(
             YouTubeFallbackStage.MobileWatch(resolved.mobileWatchUrl, source)
         )
@@ -644,6 +641,9 @@ class DualEngineManager(
                 YouTubeFallbackStage.EmbedHtml(resolved.videoId, embedHtml, source)
             )
         }
+        pendingYoutubeFallbackQueue.addLast(
+            YouTubeFallbackStage.DesktopWatch(resolved.watchUrl, source)
+        )
 
         if (!resolved.hlsManifestUrl.isNullOrBlank()) {
             val clientUa = resolved.hlsUserAgent?.takeIf { it.isNotBlank() }
@@ -681,11 +681,10 @@ class DualEngineManager(
             if (resolved.requiresLogin &&
                 tryStartDirectHlsFallback(activeCh, sourceIndex, source.url, sessionId)
             ) {
-                lastYoutubeRestrictedReason = true
                 return
             }
-            lastYoutubeRestrictedReason = resolved.requiresLogin
-            // Start with Error-153-safe embed wrapper (or mobile watch page) before heavy desktop watch page
+            // Do NOT flag lastYoutubeRestrictedReason from anonymous InnerTube alone; only set it if WebView hits a login/bot wall.
+            lastYoutubeRestrictedReason = false
             startNextYouTubeFallbackStage(sessionId, showNotice = false)
         }
     }
@@ -904,7 +903,7 @@ class DualEngineManager(
             lastYoutubeRestrictedReason = true
         }
 
-        // Advance through queued YouTube bypass stages (Embed -> m.youtube -> www.youtube) before giving up
+        // Advance through queued YouTube bypass stages (m.youtube -> Embed -> www.youtube) before giving up
         if (pendingYoutubeSourceIndex == currentSourceIndex &&
             currentEngineType == EngineType.WEB &&
             pendingYoutubeFallbackQueue.isNotEmpty()
@@ -914,7 +913,7 @@ class DualEngineManager(
             ) {
                 return
             }
-            // If watch page itself demands login, jump straight past remaining watch pages to backup / notice
+            // If watch page demands login, skip DesktopWatch and jump straight to EmbedHtml bypass
             if (reason.contains("需验证登录") || reason.contains("bot", true)) {
                 pendingYoutubeFallbackQueue.removeAll { it is YouTubeFallbackStage.DesktopWatch }
             }

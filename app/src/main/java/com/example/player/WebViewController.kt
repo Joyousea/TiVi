@@ -927,13 +927,7 @@ class WebViewController(
 
         private val YOUTUBE_BLOAT_PATHS = listOf(
             "/live_chat",
-            "/youtubei/v1/live_chat/",
-            "/youtubei/v1/player/ad_break",
-            "/youtubei/v1/feedback",
-            "/youtubei/v1/notification/",
-            "/pagead/",
-            "/get_midroll_info",
-            "/ptracking"
+            "/youtubei/v1/live_chat/"
         )
 
         fun isNonSniffablePage(rawUrl: String): Boolean {

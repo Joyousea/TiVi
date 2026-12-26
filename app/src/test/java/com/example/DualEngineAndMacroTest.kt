@@ -416,14 +416,22 @@ class DualEngineAndMacroTest {
 
     @Test
     fun `WebViewController YouTube bloat path and SPA history helpers classify accurately`() {
-        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/youtubei/v1/player/ad_break"))
         assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/live_chat"))
-        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/pagead/viewthroughconversion"))
-        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/get_midroll_info"))
+        assertTrue(WebViewController.isYoutubeBloatPath("www.youtube.com", "/youtubei/v1/live_chat/get_live_chat"))
+        // Player/telemetry/ad-break paths must NOT be blocked to avoid triggering anti-bot verification
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/youtubei/v1/player/ad_break"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/pagead/viewthroughconversion"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/get_midroll_info"))
+        assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/ptracking"))
         assertFalse(WebViewController.isYoutubeBloatPath("www.youtube-nocookie.com", "/api/stats/playback"))
         assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/generate_204"))
         assertFalse(WebViewController.isYoutubeBloatPath("www.youtube.com", "/watch"))
         assertFalse(WebViewController.isYoutubeBloatPath("rr1---sn-abc.googlevideo.com", "/videoplayback"))
+        // Anonymous browser cookies must not be forwarded to native InnerTube clients
+        assertFalse(com.example.player.YouTubeStreamResolver.shouldSendCookiesToClient(sendCookies = true, isWebOrEmbedded = false, hasAuth = false))
+        assertTrue(com.example.player.YouTubeStreamResolver.shouldSendCookiesToClient(sendCookies = true, isWebOrEmbedded = false, hasAuth = true))
+        assertTrue(com.example.player.YouTubeStreamResolver.shouldSendCookiesToClient(sendCookies = true, isWebOrEmbedded = true, hasAuth = false))
+        assertFalse(com.example.player.YouTubeStreamResolver.shouldSendCookiesToClient(sendCookies = false, isWebOrEmbedded = true, hasAuth = true))
         assertTrue(WebViewController.isAbortedNavigationError("net::ERR_ABORTED"))
         assertFalse(WebViewController.isAbortedNavigationError("net::ERR_NAME_NOT_RESOLVED"))
 

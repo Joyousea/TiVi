@@ -375,13 +375,18 @@ class YouTubeStreamResolver(
                 if (now < until) continue
             }
             triedCount += 1
+            val allowCookies = shouldSendCookiesToClient(
+                sendCookies = client.sendCookies,
+                isWebOrEmbedded = client.isWebOrEmbedded,
+                hasAuth = hasAuth
+            )
             val resp = requestInnerTubePlayer(
                 videoId = videoId,
                 spec = client,
                 preferLive = preferLive,
                 visitorData = visitorData,
-                cookieHeader = if (client.sendCookies) cookie else "",
-                sapisid = if (client.sendCookies) sapisid else null
+                cookieHeader = if (allowCookies) cookie else "",
+                sapisid = if (allowCookies) sapisid else null
             )
             if (!resp.streamUrl.isNullOrBlank()) {
                 clientCooldownUntilMs.remove(client.clientName)
@@ -392,7 +397,7 @@ class YouTubeStreamResolver(
                         put("Referer", "https://www.youtube.com/")
                         put("Origin", "https://www.youtube.com")
                     }
-                    if (client.sendCookies && cookie.isNotBlank()) {
+                    if (allowCookies && cookie.isNotBlank()) {
                         put("Cookie", cookie)
                     }
                 }
@@ -534,6 +539,16 @@ class YouTubeStreamResolver(
         private const val VISITOR_DATA_TTL_MS = 20L * 60L * 1000L
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        /**
+         * Avoid sending anonymous WebView cookies (YSC/VISITOR_INFO1_LIVE/PREF) to native
+         * InnerTube clients (iOS/Android/VR/VisionOS), which triggers LOGIN_REQUIRED bot walls.
+         */
+        fun shouldSendCookiesToClient(
+            sendCookies: Boolean,
+            isWebOrEmbedded: Boolean,
+            hasAuth: Boolean
+        ): Boolean = sendCookies && (isWebOrEmbedded || hasAuth)
 
         private val VIDEO_ID_REGEX = Regex("""^[a-zA-Z0-9_-]{11}$""")
         private val WATCH_PARAM_V_REGEX = Regex("""[?&]v=([a-zA-Z0-9_-]{11})""")
