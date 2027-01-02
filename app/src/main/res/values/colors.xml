@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Core Apple Liquid Glass Surface & Accent Palette -->
+    <color name="tivi_bg_dark">#FF06080D</color>
+    <color name="tivi_accent_blue">#FF0A84FF</color>
+</resources>

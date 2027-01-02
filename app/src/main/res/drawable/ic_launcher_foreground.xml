@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:width="82dp"
+        android:height="82dp"
+        android:drawable="@drawable/tiviauto_liquid_icon_fg"
+        android:gravity="center" />
+</layer-list>

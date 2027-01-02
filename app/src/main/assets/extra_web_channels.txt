@@ -1,0 +1,39 @@
+新闻频道,#genre#
+无綫新闻 TVB News,https://www.youtube.com/@tvbnewsofficial/streams#https://news.tvb.com/tc/live
+有线新闻 HOY 76,https://www.youtube.com/@HOY76CableNews/streams
+ViuTV 香港直播,https://www.youtube.com/@ViuTV/streams
+台视新闻 TTV News,https://www.youtube.com/@TTV_NEWS/streams
+中视新闻 CTV News,https://www.youtube.com/@chinatvnews/streams
+华视新闻 CTS News,https://www.youtube.com/@CtsTw/streams
+年代新闻 Era News,https://www.youtube.com/@年代新聞CH50/streams
+壹电视 NextTV,https://www.youtube.com/@壹電視NEXTTV/streams#https://www.nexttv.com.tw/
+BBC News Live（YT）,https://www.youtube.com/@BBCNews/streams
+Bloomberg TV 财经（YT）,https://www.youtube.com/@markets/streams
+CNN Headlines（YT）,https://www.youtube.com/@CNN/streams
+Al Jazeera Live（YT）,https://www.youtube.com/@AlJazeeraEnglish/streams
+DW News Live（YT）,https://www.youtube.com/@DWNews/streams
+France 24 Live（YT）,https://www.youtube.com/@France24_en/streams
+Sky News Live（YT）,https://www.youtube.com/@SkyNews/streams
+ABC News Live（YT）,https://www.youtube.com/@ABCNews/streams
+CBS News Live（YT）,https://www.youtube.com/@CBSNews/streams
+NBC News Live（YT）,https://www.youtube.com/@NBCNews/streams
+NHK World（YT）,https://www.youtube.com/@NHKWorldJapan/streams
+CNA 新加坡新闻（YT）,https://www.youtube.com/@channelnewsasia/streams
+Euronews Live（YT）,https://www.youtube.com/@euronews/streams
+
+儿童频道,#genre#
+梦工厂动画 DreamWorksTV,https://www.youtube.com/@DreamworksTVWorld/streams
+Universal Kids 环球儿童,https://www.youtube.com/@UniversalKids/streams
+Nick Jr. 幼儿频道（YT）,https://www.youtube.com/@NickJr/streams
+Cartoon Network（YT）,https://www.youtube.com/@CartoonNetwork/streams
+Nickelodeon（YT）,https://www.youtube.com/@Nickelodeon/streams
+PBS Kids（YT）,https://www.youtube.com/@PBSKIDS/streams
+东森幼幼 YOYO TV,https://www.youtube.com/@yoyotvebc/streams
+MOMO 亲子台,https://www.youtube.com/@momokidsYT/streams
+巧虎官方频道,https://www.youtube.com/@BenesseTaiwan/streams
+宝宝巴士 BabyBus,https://www.youtube.com/@BabyBusTC/streams
+Moonbug Kids（YT）,https://www.youtube.com/@MoonbugKids_AfterSchoolClub/streams
+Super Simple Songs 儿歌,https://www.youtube.com/@SuperSimpleSongs/streams
+CoComelon 儿歌（YT）,https://www.youtube.com/@CoComelon/streams
+Peppa Pig 小猪佩奇（YT）,https://www.youtube.com/@PeppaPigOfficial/streams
+Bluey 布鲁伊（YT）,https://www.youtube.com/@BlueyOfficialChannel/streams
