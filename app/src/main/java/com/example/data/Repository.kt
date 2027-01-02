@@ -43,7 +43,10 @@ class Repository private constructor(private val appContext: Context) {
     private val mutex = Mutex()
     private val database: TiviDatabase = TiviDatabase.getInstance(appContext)
     private val configStore: AppConfigProtoStore = AppConfigProtoStore.getInstance(appContext)
-    private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val probeErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("Repository", "Uncaught probe coroutine error", throwable)
+    }
+    private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + probeErrorHandler)
     @Volatile private var probeJob: Job? = null
     private val syncInFlight = AtomicBoolean(false)
 
@@ -780,6 +783,23 @@ class Repository private constructor(private val appContext: Context) {
             GITHUB_MIRROR_HOSTS.filter { it != preferredMirror.get() }.forEach { add(Triple(buildMirrorUrl(it, cleanUrl), it, it)) }
         }
 
+    private fun readBodyBytesBounded(res: Response, maxBytes: Int = 6 * 1024 * 1024): ByteArray {
+        val stream = res.body.byteStream()
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw IOException("响应内容超出安全上限 (${maxBytes / (1024 * 1024)} MB)")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun fetchSubscriptionWithMirrorFallback(rawUrl: String, preferredMirror: AtomicReference<String?>): Pair<String, String> {
         val cleanUrl = normalizeRemotePlaylistUrl(cleanStreamUrl(rawUrl))
         if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) throw IllegalArgumentException("无效订阅协议: $cleanUrl")
@@ -788,7 +808,7 @@ class Repository private constructor(private val appContext: Context) {
             val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_FETCH_USER_AGENT).header("Accept", "*/*").get().build()
             httpClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
-                val bytes = res.body.bytes()
+                val bytes = readBodyBytesBounded(res)
                 val body = decodePlaylistBytes(bytes)
                 if (!body.contains(M3U_MAGIC_HEADER, ignoreCase = true)) { lastEx = IllegalStateException("响应非有效 #EXTM3U: $label"); return@use }
                 if (mirrorHost != null) preferredMirror.set(mirrorHost)
@@ -806,7 +826,7 @@ class Repository private constructor(private val appContext: Context) {
             val req = Request.Builder().url(reqUrl).header("User-Agent", DEFAULT_BROWSER_UA).header("Accept", "*/*").get().build()
             permissivePlaylistClient.newCall(req).execute().use { res ->
                 if (!res.isSuccessful) { lastEx = IllegalStateException("HTTP ${res.code}: $label"); return@use }
-                val bytes = res.body.bytes()
+                val bytes = readBodyBytesBounded(res)
                 val body = decodePlaylistBytes(bytes)
                 if (body.isBlank()) { lastEx = IllegalStateException("响应内容为空: $label"); return@use }
                 if (mirrorHost != null) preferredMirror.set(mirrorHost)

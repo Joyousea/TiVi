@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -19,10 +21,16 @@ import android.os.SystemClock
 import android.provider.DocumentsContract
 import android.util.Log
 import android.util.Rational
+import android.util.TypedValue
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.WebView
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -42,6 +50,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.ui.PlayerView
+import androidx.webkit.WebViewCompat
 import com.example.data.Repository
 import com.example.dvr.ActiveRecordingSnapshot
 import com.example.dvr.DvrQualityPolicy
@@ -84,6 +93,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -133,6 +143,8 @@ class MainActivity : ComponentActivity() {
     private var lastActiveWebClients = 0
     private var isRecordingPlaybackActive = false
     private var lastLiveChannelIdBeforePlayback: String? = null
+    private var isSafeModeActive = false
+    private var safeModeReasonText = ""
     private var lastActiveRecSnapshot: ActiveRecordingSnapshot? = null
     private var activeDvrFilter: DvrRecordingFilter = DvrRecordingFilter.ALL
     private var latestRecordingsList: List<RecordingItem> = emptyList()
@@ -816,23 +828,43 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val startupState = TiviAutoApp.onActivityStartupBegin(this)
+        isSafeModeActive = startupState.safeModeActive
+        safeModeReasonText = startupState.safeModeReason
+        if (isSafeModeActive) {
+            CronetEngineProvider.disabled = true
+            Log.w("MainActivity", "Safe mode active: ${startupState.safeModeReason}")
+        }
+        runCatching { window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
         runCatching { loadRecentChannelIds() }
         isDrawerCardMode = runCatching { prefs.getBoolean(KEY_DRAWER_CARD_MODE, true) }.getOrDefault(true)
 
         val initFailure = runCatching {
-            val appContainer = (application as TiviAutoApp).appContainer
+            TiviAutoApp.recordStage(this, "before_app_container")
+            val tiviApp = application as TiviAutoApp
+            tiviApp.appContainerInitError?.let { throw it }
+            val appContainer = tiviApp.appContainerOrNull()
+                ?: throw IllegalStateException("AppContainer 未能完成初始化")
             repository = appContainer.repository
             dvrStorageManager = appContainer.dvrStorageManager
+            TiviAutoApp.recordStage(this, "before_player_view")
             playerView = PlayerView(this).apply {
                 useController = false
                 isFocusable = false
                 isFocusableInTouchMode = false
             }
+            val webViewPkg = runCatching { WebViewCompat.getCurrentWebViewPackage(this) }.getOrNull()
+            val webViewTag = if (webViewPkg != null) {
+                "before_webview_${webViewPkg.packageName}_${webViewPkg.versionName}"
+            } else {
+                "before_webview_none"
+            }
+            TiviAutoApp.recordStage(this, webViewTag)
             webView = WebView(this).apply {
                 isFocusable = false
                 isFocusableInTouchMode = false
             }
+            TiviAutoApp.recordStage(this, "before_dual_engine")
             dualEngine = DualEngineManager(
                 applicationContext,
                 playerView,
@@ -841,6 +873,7 @@ class MainActivity : ComponentActivity() {
                 dualEngineListener,
                 appContainer.youtubeResolver
             )
+            TiviAutoApp.recordStage(this, "before_stream_recorder")
             streamRecorder = StreamRecorder(
                 context = applicationContext,
                 storageManager = dvrStorageManager,
@@ -849,59 +882,21 @@ class MainActivity : ComponentActivity() {
                 recordingDao = appContainer.database.recordingDao(),
                 onEvent = { msg -> mainHandler.post { if (!isFinishing && !isDestroyed) showToast(msg) } }
             )
+            TiviAutoApp.recordStage(this, "before_newpipe_config")
             runCatching { NewPipeYouTubeExtractor.loadPersistedConfig(applicationContext) }
         }.exceptionOrNull()
 
         if (initFailure != null) {
             Log.e("MainActivity", "Fatal startup initialization error", initFailure)
-            runCatching {
-                val report = buildString {
-                    appendLine("stage=MainActivity.onCreate")
-                    appendLine("exception=${initFailure.javaClass.name}: ${initFailure.message}")
-                    append(Log.getStackTraceString(initFailure))
-                }
-                java.io.File(filesDir, TiviAutoApp.CRASH_LOG_FILE).writeText(report.take(16_000))
-            }
-            setContent {
-                TiviTvTheme {
-                    androidx.compose.foundation.layout.Box(
-                        modifier = androidx.compose.ui.Modifier
-                            .fillMaxSize()
-                            .background(com.example.ui.tv.TiviColors.BgDark),
-                        contentAlignment = androidx.compose.ui.Alignment.Center
-                    ) {
-                        androidx.compose.foundation.layout.Column(
-                            modifier = androidx.compose.ui.Modifier
-                                .padding(horizontal = 28.dp)
-                                .widthIn(max = 460.dp),
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
-                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)
-                        ) {
-                            androidx.tv.material3.Text(
-                                text = "播放器组件初始化异常",
-                                style = com.example.ui.tv.TiviType.SheetTitle
-                            )
-                            androidx.tv.material3.Text(
-                                text = "${initFailure.javaClass.simpleName}: ${initFailure.message?.take(140).orEmpty()}\n若系统 WebView 正在更新，请稍候重新打开应用。",
-                                style = com.example.ui.tv.TiviType.Body
-                            )
-                            com.example.ui.tv.GlassActionButton(
-                                onClick = { recreate() },
-                                modifier = androidx.compose.ui.Modifier.height(48.dp)
-                            ) {
-                                androidx.tv.material3.Text("重新尝试启动")
-                            }
-                        }
-                    }
-                }
-            }
-            window.decorView.post { enableImmersiveMode() }
+            TiviAutoApp.recordCrashReport(this, TiviAutoApp.lastRecordedStage(this), Thread.currentThread().name, initFailure)
+            showNativeFatalRecoveryView(initFailure)
             return
         }
 
-        currentDecoderLabel = dualEngine.getShortDecoderLabel()
-        currentWebRenderLabel = dualEngine.getShortWebRenderModeLabel()
-        val hasPreviousCrash = TiviAutoApp.readLastCrashSummary(filesDir) != null
+        currentDecoderLabel = runCatching { dualEngine.getShortDecoderLabel() }.getOrDefault("硬解")
+        currentWebRenderLabel = runCatching { dualEngine.getShortWebRenderModeLabel() }.getOrDefault("硬件层")
+        val previousCrashSummary = TiviAutoApp.readLastCrashSummary(filesDir)
+        val hasPreviousCrash = previousCrashSummary != null || startupState.hadIncompleteLastStartup
         _uiState.update {
             it.copy(
                 isCardMode = isDrawerCardMode,
@@ -910,37 +905,167 @@ class MainActivity : ComponentActivity() {
                 decoderLabel = currentDecoderLabel,
                 webRenderLabel = currentWebRenderLabel,
                 resizeModeLabel = currentRatioLabel,
-                volumePercent = readVolumePercent(),
-                brightnessPercent = readBrightnessPercent(),
+                volumePercent = runCatching { readVolumePercent() }.getOrDefault(100),
+                brightnessPercent = runCatching { readBrightnessPercent() }.getOrDefault(100),
                 hasCrashReport = hasPreviousCrash
             )
         }
-        refreshDvrState()
-        setupBackCallback()
+        runCatching { refreshDvrState() }
+        runCatching { setupBackCallback() }
 
-        setContent {
-            TiviTvTheme {
-                val state = _uiState.collectAsStateWithLifecycle().value
-                TiviTvRoot(
-                    state = state,
-                    actions = actions,
-                    playerView = playerView,
-                    webView = webView
-                )
+        TiviAutoApp.recordStage(this, "before_set_content")
+        val composeFailure = runCatching {
+            setContent {
+                TiviTvTheme {
+                    val state = _uiState.collectAsStateWithLifecycle().value
+                    TiviTvRoot(
+                        state = state,
+                        actions = actions,
+                        playerView = playerView,
+                        webView = webView
+                    )
+                }
             }
+        }.exceptionOrNull()
+        if (composeFailure != null) {
+            Log.e("MainActivity", "Compose setContent failed", composeFailure)
+            TiviAutoApp.recordCrashReport(this, "before_set_content", Thread.currentThread().name, composeFailure)
+            showNativeFatalRecoveryView(composeFailure)
+            return
         }
+        TiviAutoApp.recordStage(this, "after_set_content")
         window.decorView.post { enableImmersiveMode() }
+        window.decorView.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                TiviAutoApp.markStartupHealthy(this)
+            }
+        }, 4_000L)
 
-        observeChannels()
-        observeDvrState()
-        showHudTemporarily()
+        runCatching { observeChannels() }
+        runCatching { observeDvrState() }
+        runCatching { showHudTemporarily() }
         if (hasPreviousCrash) {
+            val detail = buildString {
+                if (isSafeModeActive && safeModeReasonText.isNotBlank()) {
+                    appendLine("已自动进入安全模式（禁用 Cronet HTTP/3 并跳过启动自动同步）")
+                    appendLine("触发原因：$safeModeReasonText")
+                    appendLine()
+                }
+                append(previousCrashSummary ?: "上次启动未完成，未捕获到 JVM 堆栈（可能为原生崩溃或系统强杀）。")
+            }.trim()
             window.decorView.postDelayed({
                 if (!isFinishing && !isDestroyed) {
-                    showToast("检测到上次异常记录，点控制中心可查看并复制日志")
+                    showDialog(
+                        TiviDialogState(
+                            title = if (isSafeModeActive) "安全模式 · 上次异常记录" else "上次异常日志",
+                            message = detail.take(1400),
+                            primaryLabel = "复制日志",
+                            onPrimary = {
+                                val cm = getSystemService(ClipboardManager::class.java)
+                                cm?.setPrimaryClip(ClipData.newPlainText("TiviAuto Crash", detail))
+                                showToast("已复制异常日志")
+                            },
+                            secondaryLabel = if (isSafeModeActive) "退出安全模式" else "清除记录",
+                            onSecondary = {
+                                val wasSafe = isSafeModeActive
+                                TiviAutoApp.clearLastCrash(filesDir)
+                                if (wasSafe) {
+                                    TiviAutoApp.setManualSafeMode(this, false)
+                                    isSafeModeActive = false
+                                    CronetEngineProvider.disabled = false
+                                }
+                                _uiState.update { it.copy(hasCrashReport = false) }
+                                showToast(if (wasSafe) "已清除记录并退出安全模式" else "已清除记录")
+                            }
+                        )
+                    )
                 }
-            }, 900L)
+            }, 650L)
         }
+    }
+
+    /**
+     * Zero-dependency Android View recovery screen used when initialization or Compose crashes.
+     * Deliberately avoids Compose, tv-material, and custom fonts so it cannot double-crash.
+     */
+    private fun showNativeFatalRecoveryView(error: Throwable) {
+        val stage = TiviAutoApp.lastRecordedStage(this)
+        val fullLog = buildString {
+            appendLine("stage=$stage")
+            appendLine("safeMode=$isSafeModeActive")
+            appendLine("device=${Build.MANUFACTURER} ${Build.MODEL} (SDK ${Build.VERSION.SDK_INT})")
+            appendLine("exception=${error.javaClass.name}: ${error.message}")
+            append(Log.getStackTraceString(error).take(4000))
+        }
+        val pad = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 20f, resources.displayMetrics).toInt()
+        val gap = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, resources.displayMetrics).toInt()
+        val root = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#0B0D12"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad * 2, pad, pad * 2)
+        }
+        val title = TextView(this).apply {
+            text = "播放器启动异常（阶段：$stage）"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val hint = TextView(this).apply {
+            text = "已自动记录完整错误日志并开启安全模式。请复制以下日志以便精确修复，或尝试安全模式重启："
+            setTextColor(Color.parseColor("#B8C0CC"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setPadding(0, gap, 0, gap)
+        }
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, gap)
+        }
+        val copyBtn = Button(this).apply {
+            text = "复制完整日志"
+            setOnClickListener {
+                runCatching {
+                    val cm = getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("TiviAuto Crash", fullLog))
+                    Toast.makeText(this@MainActivity, "已复制错误日志", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val safeBtn = Button(this).apply {
+            text = "安全模式重启"
+            setOnClickListener {
+                TiviAutoApp.setManualSafeMode(this@MainActivity, true)
+                recreate()
+            }
+        }
+        val retryBtn = Button(this).apply {
+            text = "重试"
+            setOnClickListener { recreate() }
+        }
+        btnRow.addView(copyBtn)
+        btnRow.addView(safeBtn)
+        btnRow.addView(retryBtn)
+
+        val logView = TextView(this).apply {
+            text = fullLog
+            setTextColor(Color.parseColor("#E6EDF3"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setBackgroundColor(Color.parseColor("#161B22"))
+            setPadding(gap, gap, gap, gap)
+        }
+        col.addView(title)
+        col.addView(hint)
+        col.addView(btnRow)
+        col.addView(logView)
+        root.addView(col)
+        setContentView(root)
     }
 
     override fun onStart() {
@@ -1200,7 +1325,7 @@ class MainActivity : ComponentActivity() {
                         }
                         if (!hasRestoredInitialChannel && list.isNotEmpty()) {
                             hasRestoredInitialChannel = true
-                            val lastId = repository.getConfigSnapshot().lastChannelId
+                            val lastId = runCatching { repository.getConfigSnapshot().lastChannelId }.getOrDefault("")
                             val initialIdx = list.indexOfFirst { it.id == lastId }.takeIf { it >= 0 } ?: 0
                             currentChannelIndex = initialIdx
                             previewChannelIndex = initialIdx
@@ -1318,7 +1443,9 @@ class MainActivity : ComponentActivity() {
         _uiState.update { it.copy(playbackError = "", osdNotice = "") }
         recordRecentChannel(target.id)
         dualEngine.playChannel(target, 0)
-        lifecycleScope.launch(Dispatchers.IO) { repository.updateLastChannelId(target.id) }
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { repository.updateLastChannelId(target.id) }
+        }
         syncTelemetryState()
     }
 
@@ -1512,9 +1639,15 @@ class MainActivity : ComponentActivity() {
     private fun toggleFavoriteCurrentChannel() {
         val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
         lifecycleScope.launch {
-            val nowFav = repository.toggleFavoriteChannel(ch.id)
-            _uiState.update { it.copy(isFavorite = nowFav) }
-            showToast(if (nowFav) "已收藏：${ch.name}" else "已取消收藏：${ch.name}")
+            runCatching {
+                repository.toggleFavoriteChannel(ch.id)
+            }.onSuccess { nowFav ->
+                _uiState.update { it.copy(isFavorite = nowFav) }
+                showToast(if (nowFav) "已收藏：${ch.name}" else "已取消收藏：${ch.name}")
+            }.onFailure { err ->
+                Log.w("MainActivity", "toggleFavoriteChannel failed", err)
+                showToast("收藏状态更新失败")
+            }
         }
     }
 
@@ -1768,6 +1901,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun triggerAutoSyncOnEntry(force: Boolean) {
+        if (isSafeModeActive && !force) return
         val now = System.currentTimeMillis()
         if (isEntrySyncRunning) return
         if (!force && (now - lastEntrySyncAttemptMs < ENTRY_SYNC_DEBOUNCE_MS || !repository.shouldAutoSync())) return
@@ -1779,6 +1913,10 @@ class MainActivity : ComponentActivity() {
                     repository.syncSubscriptions()
                 }
                 repository.syncEpg()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("MainActivity", "Auto sync on entry failed", t)
             } finally {
                 isEntrySyncRunning = false
             }
@@ -1788,17 +1926,31 @@ class MainActivity : ComponentActivity() {
     private fun triggerSyncSubscriptions(manual: Boolean) {
         lifecycleScope.launch {
             if (manual) showToast("正在同步订阅源…")
-            val res = repository.syncSubscriptions()
-            if (manual) showToast("同步完成：更新 ${res.totalChannelCount} 个频道")
+            try {
+                val res = repository.syncSubscriptions()
+                if (manual) showToast("同步完成：更新 ${res.totalChannelCount} 个频道")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("MainActivity", "Sync subscriptions failed", t)
+                if (manual) showToast("同步失败：${t.message?.take(48) ?: "网络或解析异常"}")
+            }
         }
     }
 
     private fun triggerSyncEpg(manual: Boolean) {
         lifecycleScope.launch {
             if (manual) showToast("正在同步 EPG 节目单…")
-            repository.syncEpg()
-            syncTelemetryState()
-            if (manual) showToast("EPG 同步完成")
+            try {
+                repository.syncEpg()
+                syncTelemetryState()
+                if (manual) showToast("EPG 同步完成")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("MainActivity", "Sync EPG failed", t)
+                if (manual) showToast("EPG 同步失败：${t.message?.take(48) ?: "网络异常"}")
+            }
         }
     }
 

@@ -14,6 +14,8 @@ import com.example.data.Repository
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.StreamSource
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +55,10 @@ class DualEngineManager(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scopeErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("DualEngineManager", "Uncaught coroutine error", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeErrorHandler)
     private val audioManager: AudioManager? =
         context.applicationContext.getSystemService(AudioManager::class.java)
 

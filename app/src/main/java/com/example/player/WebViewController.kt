@@ -31,6 +31,8 @@ import androidx.webkit.WebViewRenderProcessClient
 import com.example.data.Repository
 import com.example.model.StreamSource
 import com.example.model.UserScript
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,7 +78,10 @@ class WebViewController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs = webView.context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scopeErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("WebViewController", "Uncaught coroutine error", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + scopeErrorHandler)
     private val loadGeneration = AtomicLong(0L)
     private val visualCallbackSeq = AtomicLong(0L)
 
@@ -275,7 +280,7 @@ class WebViewController(
                     runOnMainImmediate {
                         if (isDestroyed || session != activeSessionId || generation != loadGeneration.get() || isRawMode) return@runOnMainImmediate
                         currentUrl = targetUrl
-                        view?.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null)
+                        runCatching { view?.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null) }
                         injectAppropriateScripts(session, targetUrl)
                     }
                 }
@@ -299,7 +304,7 @@ class WebViewController(
                         if (fallbackUrl != null) {
                             retriedYoutubeVideosFallbackForSession = true
                             currentUrl = fallbackUrl
-                            view?.loadUrl(fallbackUrl)
+                            runCatching { view?.loadUrl(fallbackUrl) }
                             return
                         }
                     }
@@ -357,12 +362,13 @@ class WebViewController(
     private fun observeScriptsHotReload() {
         scriptsObserverJob?.cancel()
         scriptsObserverJob = scope.launch {
-            latestScripts = repository.getScriptsSnapshot()
+            latestScripts = runCatching { repository.getScriptsSnapshot() }.getOrDefault(emptyList())
             repository.scripts.collectLatest { updated ->
                 val changed = latestScripts != updated
                 latestScripts = updated
                 if (changed && !isDestroyed && !isRenderProcessDead &&
-                    currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode && webView.visibility == View.VISIBLE
+                    currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode &&
+                    runCatching { webView.visibility == View.VISIBLE }.getOrDefault(false)
                 ) {
                     hotReloadScriptsOnCurrentPage()
                 }
@@ -407,20 +413,26 @@ class WebViewController(
                 isWebEnginePaused = false
             }
             // Keep alpha at 1f at all times so HWUI never creates an implicit saveLayer on WebView; the opaque loading curtain hides init frames cleanly.
-            webView.alpha = 1f
-            webView.visibility = View.VISIBLE
-            webView.requestLayout()
-            updateWebViewFocusability()
-            activeUserAgent = resolveUserAgent(source.userAgent)
-            webView.settings.userAgentString = activeUserAgent
-            callbacks.onLoadingStateChanged(sessionId, true)
-            schedulePageTimeout(sessionId, generation)
-            val isSameHostYoutube = source.referer.contains("youtube.com", true) &&
-                (source.url.contains("://www.youtube.com/", true) || source.url.contains("://m.youtube.com/", true))
-            if (source.referer.isNotBlank() && !isSameHostYoutube) {
-                webView.loadUrl(source.url, mapOf("Referer" to source.referer))
-            } else {
-                webView.loadUrl(source.url)
+            runCatching {
+                webView.alpha = 1f
+                webView.visibility = View.VISIBLE
+                webView.requestLayout()
+                updateWebViewFocusability()
+                activeUserAgent = resolveUserAgent(source.userAgent)
+                webView.settings.userAgentString = activeUserAgent
+                callbacks.onLoadingStateChanged(sessionId, true)
+                schedulePageTimeout(sessionId, generation)
+                val isSameHostYoutube = source.referer.contains("youtube.com", true) &&
+                    (source.url.contains("://www.youtube.com/", true) || source.url.contains("://m.youtube.com/", true))
+                if (source.referer.isNotBlank() && !isSameHostYoutube) {
+                    webView.loadUrl(source.url, mapOf("Referer" to source.referer))
+                } else {
+                    webView.loadUrl(source.url)
+                }
+            }.onFailure { err ->
+                Log.e("WebViewController", "WebView load failed", err)
+                cancelPageTimeout()
+                callbacks.onStreamError(sessionId, "网页组件异常：${err.message?.take(48) ?: "加载失败"}")
             }
         }
     }
@@ -462,15 +474,21 @@ class WebViewController(
                 runCatching { webView.onResume() }
                 isWebEnginePaused = false
             }
-            webView.alpha = 1f
-            webView.visibility = View.VISIBLE
-            webView.requestLayout()
-            updateWebViewFocusability()
-            activeUserAgent = resolveUserAgent(source.userAgent)
-            webView.settings.userAgentString = activeUserAgent
-            callbacks.onLoadingStateChanged(sessionId, true)
-            schedulePageTimeout(sessionId, generation)
-            webView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
+            runCatching {
+                webView.alpha = 1f
+                webView.visibility = View.VISIBLE
+                webView.requestLayout()
+                updateWebViewFocusability()
+                activeUserAgent = resolveUserAgent(source.userAgent)
+                webView.settings.userAgentString = activeUserAgent
+                callbacks.onLoadingStateChanged(sessionId, true)
+                schedulePageTimeout(sessionId, generation)
+                webView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", null)
+            }.onFailure { err ->
+                Log.e("WebViewController", "WebView loadHtmlWithBaseUrl failed", err)
+                cancelPageTimeout()
+                callbacks.onStreamError(sessionId, "网页嵌入异常：${err.message?.take(48) ?: "加载失败"}")
+            }
         }
     }
 

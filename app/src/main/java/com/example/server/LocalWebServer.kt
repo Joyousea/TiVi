@@ -206,7 +206,10 @@ class LocalWebServer(
     fun start() {
         if (serverEngine != null) return
         isStopped = false
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scopeErrorHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, throwable ->
+            android.util.Log.e("LocalWebServer", "Uncaught server coroutine error", throwable)
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeErrorHandler)
         serverScope = scope
         val engine = embeddedServer(CIO, host = "0.0.0.0", port = boundPort) {
             install(DefaultHeaders) {

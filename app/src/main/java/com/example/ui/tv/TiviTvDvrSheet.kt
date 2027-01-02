@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -309,7 +309,7 @@ fun TiviTvDvrSheet(
                         .weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(filtered, key = { it.id }) { item ->
+                    itemsIndexed(filtered, key = { idx, item -> "${item.id}_$idx" }) { _, item ->
                         DvrRowCard(
                             item = item,
                             remuxPct = state.remuxProgressMap[item.id],

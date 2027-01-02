@@ -148,7 +148,7 @@ class ExoPlayerController(
             val session = activeSessionId
             hasRenderedFirstFrame = true
             frozenTickCount = 0
-            lastObservedPositionMs = exoPlayer.currentPosition
+            lastObservedPositionMs = runCatching { exoPlayer.currentPosition }.getOrDefault(C.TIME_UNSET)
             val ttffMs = if (sessionStartTimeMs > 0L) {
                 (System.currentTimeMillis() - sessionStartTimeMs).coerceAtLeast(1L)
             } else {
@@ -178,10 +178,11 @@ class ExoPlayerController(
                 Player.STATE_READY -> {
                     cancelBufferingTimeout()
                     callbacks.onLoadingStateChanged(session, false)
-                    if (hasRenderedFirstFrame && exoPlayer.playWhenReady) {
+                    val readyToPlay = runCatching { exoPlayer.playWhenReady }.getOrDefault(false)
+                    if (hasRenderedFirstFrame && readyToPlay) {
                         cancelAudioOnlyWatchdog()
                         scheduleStallWatchdog(session)
-                    } else if (!hasRenderedFirstFrame && exoPlayer.playWhenReady && lastObservedVideoWidth == 0) {
+                    } else if (!hasRenderedFirstFrame && readyToPlay && lastObservedVideoWidth == 0) {
                         scheduleAudioOnlyWatchdog(session)
                     }
                 }
@@ -215,9 +216,13 @@ class ExoPlayerController(
                 frozenTickCount = 0
                 lastObservedPositionMs = C.TIME_UNSET
                 callbacks.onLoadingStateChanged(session, true)
-                exoPlayer.seekToDefaultPosition()
-                exoPlayer.prepare()
-                exoPlayer.playWhenReady = true
+                runCatching {
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    exoPlayer.playWhenReady = true
+                }.onFailure { err ->
+                    Log.w("ExoPlayerController", "Behind-live recovery failed", err)
+                }
                 scheduleBufferingTimeout(session)
                 return
             }
@@ -340,7 +345,7 @@ class ExoPlayerController(
                 /* bufferForPlaybackAfterRebufferMs = */ LIVE_REBUFFER_MS
             )
             .setBackBuffer(LIVE_BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ true)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val renderersFactory = DefaultRenderersFactory(appContext)
@@ -435,21 +440,23 @@ class ExoPlayerController(
         val savedAudioUrl = activeCompanionAudioUrl
         val savedMimeType = activeMimeType
         val wasVisible = playerView.visibility == View.VISIBLE
-        val savedVolume = exoPlayer.volume
+        val savedVolume = runCatching { exoPlayer.volume }.getOrDefault(1f)
 
         cancelBufferingTimeout()
         cancelStallWatchdog()
         cancelAudioOnlyWatchdog()
-        exoPlayer.removeListener(playerListener)
-        playerView.player = null
-        exoPlayer.release()
+        runCatching { exoPlayer.removeListener(playerListener) }
+        runCatching { playerView.player = null }
+        runCatching { exoPlayer.release() }
 
         val newPlayer = createExoPlayer(preferSoftware)
         exoPlayer = newPlayer
-        newPlayer.volume = savedVolume
-        newPlayer.addListener(playerListener)
-        playerView.player = newPlayer
-        playerView.resizeMode = RESIZE_MODES[resizeModeIndex].first
+        runCatching {
+            newPlayer.volume = savedVolume
+            newPlayer.addListener(playerListener)
+            playerView.player = newPlayer
+            playerView.resizeMode = RESIZE_MODES[resizeModeIndex].first
+        }
 
         if (savedSessionId != 0L && savedUrl.isNotBlank()) {
             if (wasVisible) playerView.visibility = View.VISIBLE
@@ -601,10 +608,16 @@ class ExoPlayerController(
         }
 
         // Reuse the existing surface cleanly without blanking when switching between live streams
-        exoPlayer.setMediaSource(finalMediaSource, /* resetPosition = */ true)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
-        scheduleBufferingTimeout(sessionId)
+        runCatching {
+            exoPlayer.setMediaSource(finalMediaSource, /* resetPosition = */ true)
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+            scheduleBufferingTimeout(sessionId)
+        }.onFailure { err ->
+            Log.e("ExoPlayerController", "prepareAndPlay failed", err)
+            callbacks.onLoadingStateChanged(sessionId, false)
+            callbacks.onStreamError(sessionId, "播放器启动失败：${err.message?.take(48) ?: "未知异常"}")
+        }
     }
 
     fun getSharedOkHttpClient(): OkHttpClient = okHttpClient
@@ -649,10 +662,16 @@ class ExoPlayerController(
                     .apply { if (!mimeType.isNullOrBlank()) setMimeType(mimeType) }
                     .build()
             }
-            exoPlayer.setMediaItems(mediaItems, /* resetPosition = */ true)
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
-            callbacks.onLoadingStateChanged(sessionId, true)
+            runCatching {
+                exoPlayer.setMediaItems(mediaItems, /* resetPosition = */ true)
+                exoPlayer.prepare()
+                exoPlayer.playWhenReady = true
+                callbacks.onLoadingStateChanged(sessionId, true)
+            }.onFailure { err ->
+                Log.e("ExoPlayerController", "playLocalUris failed", err)
+                callbacks.onLoadingStateChanged(sessionId, false)
+                callbacks.onStreamError(sessionId, "录像播放失败：${err.message?.take(48) ?: "未知异常"}")
+            }
         }
     }
 
@@ -716,7 +735,7 @@ class ExoPlayerController(
                 resolvedUrl.contains("youtube.com", ignoreCase = true) ||
                 resolvedUrl.contains("youtu.be", ignoreCase = true)
             )
-        if (isQuicCandidate && !bypassCronetForSession) {
+        if (isQuicCandidate && !bypassCronetForSession && !CronetEngineProvider.disabled) {
             val cronetEngine = CronetEngineProvider.getIfReady()
             if (cronetEngine != null) {
                 usedCronetForSession = true
@@ -746,7 +765,7 @@ class ExoPlayerController(
     fun setVolume(volume: Float) {
         if (isReleased) return
         runOnMainImmediate {
-            exoPlayer.volume = volume.coerceIn(0f, 1f)
+            runCatching { exoPlayer.volume = volume.coerceIn(0f, 1f) }
         }
     }
 
@@ -758,18 +777,22 @@ class ExoPlayerController(
         if (isReleased) return
         runOnMainImmediate {
             cancelStallWatchdog()
-            exoPlayer.playWhenReady = false
-            exoPlayer.pause()
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.pause()
+            }
         }
     }
 
     fun resume() {
         if (isReleased) return
         runOnMainImmediate {
-            exoPlayer.playWhenReady = true
-            exoPlayer.play()
-            if (hasRenderedFirstFrame && exoPlayer.playbackState == Player.STATE_READY) {
-                scheduleStallWatchdog(activeSessionId)
+            runCatching {
+                exoPlayer.playWhenReady = true
+                exoPlayer.play()
+                if (hasRenderedFirstFrame && exoPlayer.playbackState == Player.STATE_READY) {
+                    scheduleStallWatchdog(activeSessionId)
+                }
             }
         }
     }
@@ -797,11 +820,13 @@ class ExoPlayerController(
             hasPerformedStallReseek = false
             forbiddenRetryCandidates = emptyList()
             forbiddenRetryIndex = 0
-            exoPlayer.playWhenReady = false
-            exoPlayer.stop()
-            if (!preserveSurface) {
-                exoPlayer.clearMediaItems()
-                playerView.visibility = View.GONE
+            runCatching {
+                exoPlayer.playWhenReady = false
+                exoPlayer.stop()
+                if (!preserveSurface) {
+                    exoPlayer.clearMediaItems()
+                    playerView.visibility = View.GONE
+                }
             }
         }
     }
@@ -838,7 +863,8 @@ class ExoPlayerController(
         val timeoutMs = if (hasRenderedFirstFrame) REBUFFER_TIMEOUT_MS else INITIAL_BUFFER_TIMEOUT_MS
         val timeoutSec = timeoutMs / 1000L
         val runnable = Runnable {
-            if (!isReleased && sessionId == activeSessionId && exoPlayer.playbackState == Player.STATE_BUFFERING) {
+            val state = runCatching { exoPlayer.playbackState }.getOrDefault(Player.STATE_IDLE)
+            if (!isReleased && sessionId == activeSessionId && state == Player.STATE_BUFFERING) {
                 callbacks.onLoadingStateChanged(sessionId, false)
                 callbacks.onStreamError(sessionId, "缓冲超时 (${timeoutSec}s)")
             }
@@ -858,20 +884,24 @@ class ExoPlayerController(
         val runnable = object : Runnable {
             override fun run() {
                 if (isReleased || sessionId != activeSessionId) return
-                if (!hasRenderedFirstFrame || !exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) {
-                    return
-                }
-                val pos = exoPlayer.currentPosition
+                val isPlaying = runCatching {
+                    hasRenderedFirstFrame && exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_READY
+                }.getOrDefault(false)
+                if (!isPlaying) return
+                val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(C.TIME_UNSET)
                 val prev = lastObservedPositionMs
-                if (prev != C.TIME_UNSET && kotlin.math.abs(pos - prev) < STALL_MIN_PROGRESS_MS) {
+                if (prev != C.TIME_UNSET && pos != C.TIME_UNSET && kotlin.math.abs(pos - prev) < STALL_MIN_PROGRESS_MS) {
                     frozenTickCount += 1
-                    if (exoPlayer.isCurrentMediaItemLive && !hasPerformedStallReseek && frozenTickCount >= STALL_RESEEK_TICKS) {
+                    val isLive = runCatching { exoPlayer.isCurrentMediaItemLive }.getOrDefault(false)
+                    if (isLive && !hasPerformedStallReseek && frozenTickCount >= STALL_RESEEK_TICKS) {
                         hasPerformedStallReseek = true
                         frozenTickCount = 0
                         lastObservedPositionMs = C.TIME_UNSET
-                        exoPlayer.seekToDefaultPosition()
-                        exoPlayer.prepare()
-                        exoPlayer.playWhenReady = true
+                        runCatching {
+                            exoPlayer.seekToDefaultPosition()
+                            exoPlayer.prepare()
+                            exoPlayer.playWhenReady = true
+                        }
                         scheduleBufferingTimeout(sessionId)
                         return
                     }
@@ -1030,11 +1060,11 @@ class ExoPlayerController(
         private const val KEY_PREFER_SOFTWARE_DECODER = "prefer_software_decoder"
         private const val INITIAL_BUFFER_TIMEOUT_MS = 10_000L
         private const val REBUFFER_TIMEOUT_MS = 12_000L
-        private const val LIVE_MIN_BUFFER_MS = 18_000
-        private const val LIVE_MAX_BUFFER_MS = 50_000
+        private const val LIVE_MIN_BUFFER_MS = 10_000
+        private const val LIVE_MAX_BUFFER_MS = 24_000
         private const val LIVE_PLAYBACK_BUFFER_MS = 1_500
-        private const val LIVE_REBUFFER_MS = 3_000
-        private const val LIVE_BACK_BUFFER_MS = 5_000
+        private const val LIVE_REBUFFER_MS = 2_500
+        private const val LIVE_BACK_BUFFER_MS = 3_000
         private const val LIVE_TARGET_OFFSET_MS = 5_500L
         private const val LIVE_MIN_OFFSET_MS = 2_500L
         private const val LIVE_MAX_OFFSET_MS = 18_000L

@@ -27,6 +27,9 @@ object CronetEngineProvider {
     )
 
     @Volatile
+    var disabled: Boolean = false
+
+    @Volatile
     private var cachedEngine: CronetEngine? = null
 
     @Volatile
@@ -39,9 +42,11 @@ object CronetEngineProvider {
     }
 
     fun warmUpAsync(context: Context) {
+        if (disabled) return
         val appContext = context.applicationContext ?: context
         if (!installStarted.compareAndSet(false, true)) return
         executor.execute {
+            if (disabled) return@execute
             runCatching {
                 CronetProviderInstaller.installProvider(appContext)
             }.onFailure {
@@ -52,9 +57,11 @@ object CronetEngineProvider {
     }
 
     fun getOrNull(context: Context): CronetEngine? {
+        if (disabled) return null
         cachedEngine?.let { return it }
         if (initAttempted) return null
         synchronized(this) {
+            if (disabled) return null
             cachedEngine?.let { return it }
             if (initAttempted) return null
             initAttempted = true
@@ -81,10 +88,10 @@ object CronetEngineProvider {
     }
 
     /** Non-blocking read of an already-warmed CronetEngine; safe to call on the main thread. */
-    fun getIfReady(): CronetEngine? = cachedEngine
+    fun getIfReady(): CronetEngine? = if (disabled) null else cachedEngine
 
-    fun isQuicReady(): Boolean = cachedEngine != null
+    fun isQuicReady(): Boolean = !disabled && cachedEngine != null
 
     fun transportLabel(): String =
-        if (cachedEngine != null) "HTTP/3 · QUIC" else "OkHttp 5 · H2"
+        if (!disabled && cachedEngine != null) "HTTP/3 · QUIC" else "OkHttp 5 · H2"
 }

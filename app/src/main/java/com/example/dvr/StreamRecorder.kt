@@ -10,6 +10,8 @@ import com.example.data.local.RecordingEntity
 import com.example.player.ExoPlayerController
 import com.example.player.YouTubeStreamResolver
 import kotlinx.serialization.builtins.ListSerializer
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -61,8 +63,11 @@ class StreamRecorder(
 
     private val appContext = context.applicationContext ?: context
     private val metadataFile = File(appContext.filesDir, METADATA_FILE_NAME)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val scopeErrorHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.e("StreamRecorder", "Uncaught background coroutine error", throwable)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + scopeErrorHandler)
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1) + scopeErrorHandler)
     private val fileLock = Any()
     private val stateLock = Any()
     private val startStopLock = Any()
