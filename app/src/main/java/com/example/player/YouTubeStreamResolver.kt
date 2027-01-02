@@ -79,7 +79,9 @@ class YouTubeStreamResolver(
         val title: String,
         val durationText: String = "",
         val metaText: String = "",
-        val isLive: Boolean = false
+        val isLive: Boolean = false,
+        val thumbnailUrl: String = "",
+        val uploaderName: String = ""
     ) {
         fun watchUrl(): String = buildWatchUrl(videoId)
     }

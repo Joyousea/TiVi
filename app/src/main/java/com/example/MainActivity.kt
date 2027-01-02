@@ -69,6 +69,7 @@ import com.example.server.LocalWebServer
 import com.example.ui.MobileGestureMath
 import com.example.ui.tv.ChannelDisplayItem
 import com.example.ui.tv.DialogOption
+import com.example.ui.tv.EpisodePickerState
 import com.example.ui.tv.GroupEntry
 import com.example.ui.tv.ImportSheetState
 import com.example.ui.tv.OverlayMode
@@ -78,6 +79,7 @@ import com.example.ui.tv.TiviDialogState
 import com.example.ui.tv.TiviTvRoot
 import com.example.ui.tv.TiviTvTheme
 import com.example.ui.tv.TiviUiState
+import com.example.ui.tv.YouTubeHubState
 import com.example.utils.NetworkUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -149,6 +151,12 @@ class MainActivity : ComponentActivity() {
     private val timeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
     private var lastPinchRatioMs = 0L
     private var lastYoutubeAuthPromptMs = 0L
+    private var activeEpisodeParentChannel: Channel? = null
+    private var activeYouTubeVideoId: String = ""
+    private val episodeCache = LinkedHashMap<String, YouTubeStreamResolver.YouTubePlaylistInfo>()
+    private var youtubeTrendingLoaded = false
+    private var youtubeBrowseJob: kotlinx.coroutines.Job? = null
+    private var episodeLoadJob: kotlinx.coroutines.Job? = null
 
     private val openDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -322,6 +330,8 @@ class MainActivity : ComponentActivity() {
             ensureLocalWebServerStarted()
             _uiState.update { it.copy(overlay = OverlayMode.QrZoom, isHudVisible = false) }
         }
+        override fun onOpenYouTubeHub() = openYouTubeHub()
+        override fun onOpenEpisodes() = openEpisodePicker()
 
         override fun onReload() {
             val ch = dualEngine.getCurrentChannel() ?: allChannels.getOrNull(currentChannelIndex) ?: return
@@ -401,6 +411,10 @@ class MainActivity : ComponentActivity() {
 
         override fun onSelectGroup(index: Int) {
             val target = groupEntries.getOrNull(index) ?: return
+            if (target.name == GROUP_YOUTUBE) {
+                openYouTubeHub()
+                return
+            }
             lastSelectedGroupName = target.name
             _uiState.update { it.copy(selectedGroupIndex = index) }
             rebuildDrawerChannels()
@@ -573,6 +587,45 @@ class MainActivity : ComponentActivity() {
         override fun onDismissDialog() {
             _uiState.update { it.copy(dialog = null) }
         }
+
+        override fun onYouTubeTabSelected(tab: Int) {
+            _uiState.update { it.copy(youtubeHub = it.youtubeHub.copy(selectedTab = tab, errorText = "")) }
+            if (tab == 0 && !youtubeTrendingLoaded) {
+                loadYouTubeTrending(forceRefresh = false)
+            } else if (tab == 2) {
+                refreshImportedYouTubeChannels()
+            }
+        }
+
+        override fun onYouTubeSearchQueryChanged(query: String) {
+            _uiState.update { it.copy(youtubeHub = it.youtubeHub.copy(searchQuery = query)) }
+        }
+
+        override fun onYouTubeSubmitSearch() = submitYouTubeSearch()
+
+        override fun onYouTubeRefreshTrending() = loadYouTubeTrending(forceRefresh = true)
+
+        override fun onPlayYouTubeVideo(item: NewPipeYouTubeExtractor.YouTubeBrowseItem) =
+            playYouTubeBrowseItem(item)
+
+        override fun onSelectImportedYouTubeChannel(channel: Channel) {
+            val idx = allChannels.indexOfFirst { it.id == channel.id }
+            if (idx >= 0) {
+                _uiState.update { it.copy(overlay = OverlayMode.None) }
+                playChannelAtIndex(idx)
+            } else {
+                activeEpisodeParentChannel = channel
+                activeYouTubeVideoId = ""
+                _uiState.update { it.copy(overlay = OverlayMode.None, isPaused = false) }
+                dualEngine.playChannel(channel, 0)
+                syncTelemetryState()
+            }
+        }
+
+        override fun onSelectEpisode(item: YouTubeStreamResolver.YouTubeVideoItem) =
+            playEpisodeItem(item)
+
+        override fun onRefreshEpisodes() = loadEpisodesForCurrentChannel(forceRefresh = true)
 
         override fun getEpgPreview(channel: Channel): Pair<String, Int>? {
             val (cur, _) = repository.getCurrentAndNextProgram(channel)
@@ -1392,14 +1445,18 @@ class MainActivity : ComponentActivity() {
         val favIds = repository.getFavoriteChannelIdsSnapshot()
         val favCount = list.count { it.id in favIds }
         val recentCount = recentChannelIds.count { id -> list.any { it.id == id } }
+        val ytCount = list.count { ch -> ch.sources.any { YouTubeStreamResolver.isYouTubeUrl(it.url) } }
         val entries = mutableListOf(GroupEntry(GROUP_ALL, list.size))
         if (favCount > 0) entries += GroupEntry(GROUP_FAVORITES, favCount)
         if (recentCount > 0) entries += GroupEntry(GROUP_RECENTS, recentCount)
+        // Always place YouTube hub entry directly below 最近观看
+        entries += GroupEntry(GROUP_YOUTUBE, ytCount)
         list.groupBy { it.group.ifBlank { "综合频道" } }.forEach { (group, chs) ->
             entries += GroupEntry(group, chs.size)
         }
         groupEntries = entries
-        val activeIdx = entries.indexOfFirst { it.name == lastSelectedGroupName }.takeIf { it >= 0 } ?: 0
+        val activeIdx = entries.indexOfFirst { it.name == lastSelectedGroupName && it.name != GROUP_YOUTUBE }
+            .takeIf { it >= 0 } ?: 0
         _uiState.update { it.copy(groups = entries, selectedGroupIndex = activeIdx) }
     }
 
@@ -1435,7 +1492,17 @@ class MainActivity : ComponentActivity() {
         currentChannelIndex = index
         previewChannelIndex = index
         isRecordingPlaybackActive = false
-        _uiState.update { it.copy(playbackError = "", osdNotice = "") }
+        val targetYtUrl = target.sources.firstOrNull { YouTubeStreamResolver.isYouTubeUrl(it.url) }?.url
+        activeEpisodeParentChannel = if (targetYtUrl != null) target.deepCopy() else null
+        activeYouTubeVideoId = targetYtUrl?.let { YouTubeStreamResolver.extractDirectVideoId(it) }.orEmpty()
+        _uiState.update {
+            it.copy(
+                playbackError = "",
+                osdNotice = "",
+                youtubeHub = it.youtubeHub.copy(activeVideoId = activeYouTubeVideoId),
+                episodePicker = it.episodePicker.copy(activeVideoId = activeYouTubeVideoId)
+            )
+        }
         recordRecentChannel(target.id)
         dualEngine.playChannel(target, 0)
         lifecycleScope.launch(Dispatchers.IO) {
@@ -1587,6 +1654,257 @@ class MainActivity : ComponentActivity() {
     private fun openDvrOverlay() {
         refreshDvrState()
         _uiState.update { it.copy(overlay = OverlayMode.Dvr, isHudVisible = false) }
+    }
+
+    private fun refreshImportedYouTubeChannels() {
+        val imported = allChannels.filter { ch ->
+            ch.sources.any { YouTubeStreamResolver.isYouTubeUrl(it.url) }
+        }
+        _uiState.update { it.copy(youtubeHub = it.youtubeHub.copy(importedChannels = imported)) }
+    }
+
+    private fun openYouTubeHub() {
+        refreshImportedYouTubeChannels()
+        _uiState.update {
+            it.copy(
+                overlay = OverlayMode.YouTubeHub,
+                isHudVisible = false,
+                youtubeHub = it.youtubeHub.copy(activeVideoId = activeYouTubeVideoId)
+            )
+        }
+        if (!youtubeTrendingLoaded && _uiState.value.youtubeHub.trendingItems.isEmpty()) {
+            loadYouTubeTrending(forceRefresh = false)
+        }
+    }
+
+    private fun loadYouTubeTrending(forceRefresh: Boolean) {
+        if (!forceRefresh && youtubeTrendingLoaded && _uiState.value.youtubeHub.trendingItems.isNotEmpty()) return
+        youtubeBrowseJob?.cancel()
+        _uiState.update {
+            it.copy(youtubeHub = it.youtubeHub.copy(isLoading = true, errorText = ""))
+        }
+        youtubeBrowseJob = lifecycleScope.launch {
+            val kioskItems = NewPipeYouTubeExtractor.fetchTrendingVideos(maxItems = 24)
+            val resolved = if (kioskItems.isNotEmpty()) {
+                kioskItems
+            } else {
+                NewPipeYouTubeExtractor.searchVideos("新闻 直播 热门 中文", maxItems = 24)
+            }
+            if (resolved.isNotEmpty()) {
+                youtubeTrendingLoaded = true
+                _uiState.update {
+                    it.copy(
+                        youtubeHub = it.youtubeHub.copy(
+                            trendingItems = resolved,
+                            isLoading = false,
+                            errorText = ""
+                        )
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        youtubeHub = it.youtubeHub.copy(
+                            isLoading = false,
+                            errorText = "加载 YouTube 热门失败，请检查网络或重试"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun submitYouTubeSearch() {
+        val query = _uiState.value.youtubeHub.searchQuery.trim()
+        if (query.isEmpty()) {
+            showToast("请输入搜索关键词")
+            return
+        }
+        youtubeBrowseJob?.cancel()
+        _uiState.update {
+            it.copy(
+                youtubeHub = it.youtubeHub.copy(
+                    selectedTab = 1,
+                    isLoading = true,
+                    errorText = ""
+                )
+            )
+        }
+        youtubeBrowseJob = lifecycleScope.launch {
+            val results = NewPipeYouTubeExtractor.searchVideos(query, maxItems = 24)
+            _uiState.update {
+                it.copy(
+                    youtubeHub = it.youtubeHub.copy(
+                        searchResults = results,
+                        isLoading = false,
+                        errorText = if (results.isEmpty()) "未找到与「$query」相关的视频" else ""
+                    )
+                )
+            }
+        }
+    }
+
+    private fun playYouTubeBrowseItem(item: NewPipeYouTubeExtractor.YouTubeBrowseItem) {
+        val watchUrl = YouTubeStreamResolver.buildWatchUrl(item.videoId)
+        val transientChannel = Channel(
+            id = "yt_hub_${item.videoId}",
+            name = item.title.ifBlank { "YouTube 视频" },
+            group = GROUP_YOUTUBE,
+            sources = mutableListOf(
+                StreamSource(
+                    url = watchUrl,
+                    engine = EngineType.WEB,
+                    label = item.uploaderName.ifBlank { "YouTube 直连" }
+                )
+            ),
+            sourceType = SourceType.CUSTOM
+        )
+        isRecordingPlaybackActive = false
+        activeEpisodeParentChannel = transientChannel
+        activeYouTubeVideoId = item.videoId
+        _uiState.update {
+            it.copy(
+                overlay = OverlayMode.None,
+                playbackError = "",
+                osdNotice = "",
+                isPaused = false,
+                youtubeHub = it.youtubeHub.copy(activeVideoId = item.videoId),
+                episodePicker = it.episodePicker.copy(activeVideoId = item.videoId)
+            )
+        }
+        dualEngine.playTemporaryYouTubeVideo(transientChannel, item.toVideoItem())
+        syncTelemetryState()
+    }
+
+    private fun resolveActiveYouTubeSourceForEpisodes(): Pair<Channel, String>? {
+        val parent = activeEpisodeParentChannel
+            ?: dualEngine.getCurrentChannel()
+            ?: allChannels.getOrNull(currentChannelIndex)
+            ?: return null
+        val ytUrl = parent.sources
+            .firstOrNull { YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(it.url) }?.url
+            ?: parent.sources.firstOrNull { YouTubeStreamResolver.isYouTubeUrl(it.url) }?.url
+            ?: return null
+        return parent to ytUrl
+    }
+
+    private fun openEpisodePicker() {
+        _uiState.update {
+            it.copy(
+                overlay = OverlayMode.EpisodePicker,
+                isHudVisible = false,
+                episodePicker = it.episodePicker.copy(activeVideoId = activeYouTubeVideoId)
+            )
+        }
+        loadEpisodesForCurrentChannel(forceRefresh = false)
+    }
+
+    private fun loadEpisodesForCurrentChannel(forceRefresh: Boolean) {
+        val pair = resolveActiveYouTubeSourceForEpisodes()
+        if (pair == null) {
+            _uiState.update {
+                it.copy(
+                    episodePicker = EpisodePickerState(
+                        playlistTitle = dualEngine.getCurrentChannel()?.name ?: "选集",
+                        errorText = "当前频道不是 YouTube 播放列表或频道"
+                    )
+                )
+            }
+            return
+        }
+        val (parentChannel, rawUrl) = pair
+        val normalizedUrl = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
+        if (!forceRefresh) {
+            val cached = episodeCache[normalizedUrl]
+                ?: dualEngine.youtubeResolver.getCachedPlaylist(normalizedUrl)
+            if (cached != null && cached.videos.isNotEmpty()) {
+                episodeCache[normalizedUrl] = cached
+                val currentEpId = activeYouTubeVideoId.ifBlank {
+                    YouTubeStreamResolver.extractDirectVideoId(
+                        dualEngine.getCurrentChannel()?.sources?.firstOrNull()?.url.orEmpty()
+                    ).orEmpty()
+                }
+                _uiState.update {
+                    it.copy(
+                        currentChannelEpisodeCount = cached.videos.size,
+                        episodePicker = EpisodePickerState(
+                            playlistTitle = cached.title.ifBlank { parentChannel.name },
+                            sourceUrl = normalizedUrl,
+                            episodes = cached.videos,
+                            activeVideoId = currentEpId,
+                            isLoading = false
+                        )
+                    )
+                }
+                return
+            }
+        }
+        episodeLoadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                episodePicker = it.episodePicker.copy(
+                    playlistTitle = parentChannel.name,
+                    sourceUrl = normalizedUrl,
+                    isLoading = true,
+                    errorText = ""
+                )
+            )
+        }
+        episodeLoadJob = lifecycleScope.launch {
+            val fetched = NewPipeYouTubeExtractor.extractVideoList(normalizedUrl, maxItems = 50)
+            if (fetched != null && fetched.videos.isNotEmpty()) {
+                episodeCache[normalizedUrl] = fetched
+                val currentEpId = activeYouTubeVideoId.ifBlank {
+                    YouTubeStreamResolver.extractDirectVideoId(
+                        dualEngine.getCurrentChannel()?.sources?.firstOrNull()?.url.orEmpty()
+                    ).orEmpty()
+                }
+                _uiState.update {
+                    it.copy(
+                        currentChannelEpisodeCount = fetched.videos.size,
+                        episodePicker = EpisodePickerState(
+                            playlistTitle = fetched.title.ifBlank { parentChannel.name },
+                            sourceUrl = normalizedUrl,
+                            episodes = fetched.videos,
+                            activeVideoId = currentEpId,
+                            isLoading = false
+                        )
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        episodePicker = it.episodePicker.copy(
+                            isLoading = false,
+                            errorText = "未能获取到可选剧集，请检查链接或重试"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private fun playEpisodeItem(item: YouTubeStreamResolver.YouTubeVideoItem) {
+        val parent = activeEpisodeParentChannel
+            ?: dualEngine.getCurrentChannel()
+            ?: allChannels.getOrNull(currentChannelIndex)
+            ?: return
+        // Preserve the original channel & playlist source so re-opening 选集 always keeps the full list
+        activeEpisodeParentChannel = parent.deepCopy()
+        activeYouTubeVideoId = item.videoId
+        isRecordingPlaybackActive = false
+        _uiState.update {
+            it.copy(
+                overlay = OverlayMode.None,
+                playbackError = "",
+                osdNotice = "",
+                isPaused = false,
+                youtubeHub = it.youtubeHub.copy(activeVideoId = item.videoId),
+                episodePicker = it.episodePicker.copy(activeVideoId = item.videoId)
+            )
+        }
+        dualEngine.playTemporaryYouTubeVideo(parent, item)
+        syncTelemetryState()
     }
 
     private fun closeActiveOverlay() {
@@ -1743,6 +2061,15 @@ class MainActivity : ComponentActivity() {
         val srcIdx = dualEngine.getCurrentSourceIndex()
         val (curProg, nextProg) = ch?.let { repository.getCurrentAndNextProgram(it) } ?: (null to null)
         val src = ch?.sources?.getOrNull(srcIdx)
+        val ytSourceUrl = (activeEpisodeParentChannel ?: ch)
+            ?.sources
+            ?.firstOrNull { YouTubeStreamResolver.isYouTubeUrl(it.url) }
+            ?.url
+        val isYt = ytSourceUrl != null
+        val cachedEpCount = ytSourceUrl?.let { raw ->
+            val norm = YouTubeStreamResolver.normalizeYouTubeUrl(raw)
+            (episodeCache[norm] ?: dualEngine.youtubeResolver.getCachedPlaylist(norm))?.videos?.size ?: 0
+        } ?: 0
         _uiState.update {
             it.copy(
                 currentChannel = ch,
@@ -1766,7 +2093,9 @@ class MainActivity : ComponentActivity() {
                 epgCurrentTitle = curProg?.title.orEmpty(),
                 epgNextTitle = nextProg?.title.orEmpty(),
                 epgProgressPercent = computeEpgProgress(curProg?.startMs, curProg?.endMs),
-                sourceEntries = if (ch != null) buildSourceEntries(ch, srcIdx) else emptyList()
+                sourceEntries = if (ch != null) buildSourceEntries(ch, srcIdx) else emptyList(),
+                isCurrentChannelYouTube = isYt,
+                currentChannelEpisodeCount = cachedEpCount
             )
         }
     }
@@ -2238,6 +2567,7 @@ class MainActivity : ComponentActivity() {
         internal const val GROUP_ALL = "全部频道"
         internal const val GROUP_FAVORITES = "⭐ 我的收藏"
         internal const val GROUP_RECENTS = "🕒 最近观看"
+        internal const val GROUP_YOUTUBE = "YouTube"
         private const val UI_PREFS_NAME = "tiviauto_ui_prefs"
         private const val KEY_RECENT_CHANNEL_IDS = "recent_channel_ids"
         private const val KEY_DRAWER_CARD_MODE = "drawer_card_mode"

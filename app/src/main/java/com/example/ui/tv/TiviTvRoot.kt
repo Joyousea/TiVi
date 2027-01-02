@@ -556,6 +556,8 @@ fun TiviTvRoot(
                 OverlayMode.NativeImport -> TiviTvImportSheet(state = state, actions = actions)
                 OverlayMode.Dvr -> TiviTvDvrSheet(state = state, actions = actions)
                 OverlayMode.QrZoom -> TiviTvQrZoomOverlay(state = state, onClose = actions::onCloseOverlay)
+                OverlayMode.YouTubeHub -> TiviTvYouTubeHub(state = state, actions = actions)
+                OverlayMode.EpisodePicker -> TiviTvEpisodePicker(state = state, actions = actions)
                 OverlayMode.None -> Unit
             }
         }

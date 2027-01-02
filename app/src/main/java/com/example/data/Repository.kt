@@ -172,8 +172,13 @@ class Repository private constructor(private val appContext: Context) {
                     val existing = channelsCache[sameIdx]
                     val merged = existing.sources.map { it.copy() }.toMutableList().also { appendUniqueSources(it, normalized.sources) }
                     channelsCache[sameIdx] = existing.copy(group = normalized.group, logo = normalized.logo.ifBlank { existing.logo }, sources = merged)
-                } else channelsCache.add(normalized)
+                    addFavoritesLocked(listOf(existing.id))
+                } else {
+                    channelsCache.add(normalized)
+                    addFavoritesLocked(listOf(normalized.id))
+                }
             }
+            if (idIdx >= 0) addFavoritesLocked(listOf(normalized.id))
             unDismissChannelLocked(normalized)
             commitChannelsLocked()
         }
@@ -370,6 +375,19 @@ class Repository private constructor(private val appContext: Context) {
         }
     }
 
+    private suspend fun addFavoritesLocked(ids: Collection<String>): Boolean {
+        val cleanIds = ids.map { it.trim() }.filter { it.isNotBlank() }
+        if (cleanIds.isEmpty()) return false
+        val favs = LinkedHashSet(configCache.favoriteChannelIds)
+        val before = favs.size
+        favs.addAll(cleanIds)
+        if (favs.size == before) return false
+        configCache = configCache.copy(favoriteChannelIds = favs.toList())
+        withContext(Dispatchers.IO) { persistConfigLocked() }
+        emitConfigLocked()
+        return true
+    }
+
     suspend fun updateConfig(transform: (AppConfig) -> AppConfig) {
         ensureInitialized()
         mutex.withLock {
@@ -401,6 +419,7 @@ class Repository private constructor(private val appContext: Context) {
         if (parsed.isEmpty()) return 0
         mutex.withLock {
             if (replaceCustomWeb) channelsCache.removeAll { it.sourceType == SourceType.CUSTOM && it.sources.all { s -> s.engine == EngineType.WEB } }
+            val importedIds = mutableListOf<String>()
             for (incoming in parsed) {
                 val key = normalizeChannelMatchKey(incoming.name)
                 val idx = channelsCache.indexOfFirst { it.sourceType == SourceType.CUSTOM && it.sources.all { s -> s.engine == EngineType.WEB } && normalizeChannelMatchKey(it.name) == key }
@@ -408,9 +427,14 @@ class Repository private constructor(private val appContext: Context) {
                     val existing = channelsCache[idx]
                     val merged = existing.sources.map { it.copy() }.toMutableList().also { appendUniqueSources(it, incoming.sources) }
                     channelsCache[idx] = existing.copy(sources = merged)
-                } else channelsCache.add(incoming.deepCopy())
+                    importedIds.add(existing.id)
+                } else {
+                    channelsCache.add(incoming.deepCopy())
+                    importedIds.add(incoming.id)
+                }
                 unDismissChannelLocked(incoming)
             }
+            addFavoritesLocked(importedIds)
             commitChannelsLocked()
         }
         return parsed.size
@@ -428,6 +452,7 @@ class Repository private constructor(private val appContext: Context) {
         val totalLines = parsed.sumOf { it.sources.size }
         mutex.withLock {
             if (replaceExistingCustom) channelsCache.removeAll { it.sourceType == SourceType.CUSTOM }
+            val importedIds = mutableListOf<String>()
             for (incoming in parsed) {
                 val key = normalizeChannelMatchKey(incoming.name)
                 val idx = channelsCache.indexOfFirst { it.sourceType == SourceType.CUSTOM && normalizeChannelMatchKey(it.name) == key }
@@ -441,11 +466,16 @@ class Repository private constructor(private val appContext: Context) {
                         tvgId = existing.tvgId.ifBlank { incoming.tvgId },
                         sources = merged
                     )
-                } else channelsCache.add(incoming.deepCopy())
+                    importedIds.add(existing.id)
+                } else {
+                    channelsCache.add(incoming.deepCopy())
+                    importedIds.add(incoming.id)
+                }
                 unDismissChannelLocked(incoming)
             }
             val sorted = sortChannelsByGroupPriority(channelsCache)
             channelsCache.clear(); channelsCache.addAll(sorted)
+            addFavoritesLocked(importedIds)
             commitChannelsLocked()
         }
         return parsed.size to totalLines
@@ -490,14 +520,19 @@ class Repository private constructor(private val appContext: Context) {
         }
         ensureInitialized()
         if (saveAsSubscription) {
-            mutex.withLock {
+            val existingIdsBefore = mutex.withLock {
                 val updatedSubs = LinkedHashSet(configCache.subscriptions).apply { add(cleanUrl) }.toList()
                 configCache = configCache.copy(subscriptions = updatedSubs)
                 withContext(Dispatchers.IO) { persistConfigLocked() }; emitConfigLocked()
+                channelsCache.map { it.id }.toSet()
             }
             val syncRes = syncSubscriptions()
             if (!syncRes.success) throw IllegalStateException(syncRes.errorMessage ?: "订阅同步失败")
             val sourceTotal = mutex.withLock {
+                val newlyAddedIds = channelsCache
+                    .filter { it.sourceType == SourceType.SUBSCRIPTION && it.id !in existingIdsBefore }
+                    .map { it.id }
+                if (newlyAddedIds.isNotEmpty()) addFavoritesLocked(newlyAddedIds)
                 channelsCache.filter { it.sourceType == SourceType.SUBSCRIPTION }.sumOf { it.sources.size }
             }
             return syncRes.subscriptionChannelCount to sourceTotal
@@ -993,6 +1028,16 @@ class Repository private constructor(private val appContext: Context) {
         if (loadedCfg == null) {
             configCache = defaultAppConfig(channelsCache.firstOrNull()?.id.orEmpty())
             configDirty = true
+        }
+        val existingCustomIds = channelsCache
+            .filter { it.sourceType == SourceType.CUSTOM && it.id.isNotBlank() }
+            .map { it.id }
+        if (existingCustomIds.isNotEmpty()) {
+            val mergedFavs = LinkedHashSet(configCache.favoriteChannelIds).apply { addAll(existingCustomIds) }
+            if (mergedFavs.size != configCache.favoriteChannelIds.size) {
+                configCache = configCache.copy(favoriteChannelIds = mergedFavs.toList())
+                configDirty = true
+            }
         }
         if (configDirty) persistConfigLocked()
         if (legacyConfigExist) runCatching { configFile.delete() }

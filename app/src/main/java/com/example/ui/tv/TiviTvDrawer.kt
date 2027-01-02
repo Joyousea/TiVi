@@ -37,6 +37,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -268,20 +269,34 @@ fun TiviTvDrawer(
                     contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
                     itemsIndexed(state.groups, key = { idx, g -> "${g.name}_$idx" }) { idx, group ->
-                        val selected = idx == state.selectedGroupIndex && state.searchQuery.isBlank()
+                        val isYouTubeEntry = group.name == com.example.MainActivity.GROUP_YOUTUBE
+                        val selected = !isYouTubeEntry && idx == state.selectedGroupIndex && state.searchQuery.isBlank()
                         HybridGlassSurface(
-                            onClick = { actions.onSelectGroup(idx) },
+                            onClick = {
+                                if (isYouTubeEntry) actions.onOpenYouTubeHub()
+                                else actions.onSelectGroup(idx)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("drawer_group_$idx"),
+                                .testTag(if (isYouTubeEntry) "drawer_youtube_entry" else "drawer_group_$idx"),
                             shape = RoundedCornerShape(TiviRadii.Control),
-                            containerColor = if (selected) TiviColors.AccentBlue.copy(alpha = 0.30f) else Color.Transparent,
+                            containerColor = when {
+                                isYouTubeEntry -> Color(0x24FF453A)
+                                selected -> TiviColors.AccentBlue.copy(alpha = 0.30f)
+                                else -> Color.Transparent
+                            },
                             focusedContainerColor = TiviColors.FocusSurface,
-                            contentColor = if (selected) TiviColors.TextPrimary else TiviColors.TextSecondary,
+                            contentColor = when {
+                                isYouTubeEntry -> TiviColors.TextPrimary
+                                selected -> TiviColors.TextPrimary
+                                else -> TiviColors.TextSecondary
+                            },
                             focusedContentColor = TiviColors.TextOnFocus,
-                            border = if (selected) {
-                                BorderStroke(0.7.dp, TiviColors.AccentBlueSoft.copy(alpha = 0.56f))
-                            } else null,
+                            border = when {
+                                isYouTubeEntry -> BorderStroke(0.7.dp, Color(0x66FF453A))
+                                selected -> BorderStroke(0.7.dp, TiviColors.AccentBlueSoft.copy(alpha = 0.56f))
+                                else -> null
+                            },
                             focusedBorder = BorderStroke(1.1.dp, TiviColors.GlassStrokeFocused),
                             focusedScale = 1.025f,
                             contentAlignment = Alignment.CenterStart
@@ -293,7 +308,22 @@ fun TiviTvDrawer(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                if (selected) {
+                                if (isYouTubeEntry) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xFFFF3B30)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = "YouTube",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                } else if (selected) {
                                     Box(
                                         modifier = Modifier
                                             .width(3.dp)
@@ -305,7 +335,7 @@ fun TiviTvDrawer(
                                 Text(
                                     text = group.name,
                                     fontSize = 12.5.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontWeight = if (selected || isYouTubeEntry) FontWeight.SemiBold else FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -313,17 +343,23 @@ fun TiviTvDrawer(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(if (selected) Color(0x30FFFFFF) else Color(0x14FFFFFF))
+                                        .background(
+                                            when {
+                                                isYouTubeEntry -> Color(0x38FF453A)
+                                                selected -> Color(0x30FFFFFF)
+                                                else -> Color(0x14FFFFFF)
+                                            }
+                                        )
                                         .padding(horizontal = 6.dp, vertical = 1.5.dp)
                                 ) {
                                     Text(
-                                        text = group.count.toString(),
+                                        text = if (isYouTubeEntry && group.count == 0) "探索" else group.count.toString(),
                                         style = TextStyle(
                                             fontFamily = TiviInterFamily,
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             fontFeatureSettings = TABULAR_NUMS,
-                                            color = if (selected) TiviColors.TextPrimary else TiviColors.TextMuted
+                                            color = if (selected || isYouTubeEntry) TiviColors.TextPrimary else TiviColors.TextMuted
                                         )
                                     )
                                 }

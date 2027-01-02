@@ -20,9 +20,11 @@ import org.schabi.newpipe.extractor.downloader.Downloader
 import org.schabi.newpipe.extractor.downloader.Request
 import org.schabi.newpipe.extractor.downloader.Response
 import org.schabi.newpipe.extractor.exceptions.ReCaptchaException
+import org.schabi.newpipe.extractor.kiosk.KioskInfo
 import org.schabi.newpipe.extractor.localization.ContentCountry
 import org.schabi.newpipe.extractor.localization.Localization
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
+import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.stream.AudioStream
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
@@ -67,6 +69,8 @@ object NewPipeYouTubeExtractor {
 
     private val initialized = AtomicBoolean(false)
     private val extractSemaphore = Semaphore(1)
+    private val browseSemaphore = Semaphore(2)
+    private const val BROWSE_TIMEOUT_MS = 12_000L
 
     @Volatile
     var lastUpdateCheckResult: UpdateCheckResult? = null
@@ -487,6 +491,113 @@ object NewPipeYouTubeExtractor {
         }
     }
 
+    data class YouTubeBrowseItem(
+        val videoId: String,
+        val title: String,
+        val uploaderName: String,
+        val durationText: String,
+        val metaText: String,
+        val thumbnailUrl: String,
+        val isLive: Boolean,
+        val viewCountText: String = ""
+    ) {
+        fun toVideoItem(): YouTubeStreamResolver.YouTubeVideoItem =
+            YouTubeStreamResolver.YouTubeVideoItem(
+                videoId = videoId,
+                title = title,
+                durationText = durationText,
+                metaText = metaText.ifBlank { viewCountText },
+                isLive = isLive,
+                thumbnailUrl = thumbnailUrl,
+                uploaderName = uploaderName
+            )
+    }
+
+    suspend fun searchVideos(
+        query: String,
+        maxItems: Int = 24,
+        httpClient: OkHttpClient? = null
+    ): List<YouTubeBrowseItem> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return@withContext emptyList()
+        withTimeoutOrNull(BROWSE_TIMEOUT_MS) {
+            browseSemaphore.withPermit {
+                runCatching {
+                    ensureInitialized(httpClient)
+                    val handler = ServiceList.YouTube.searchQHFactory
+                        .fromQuery(cleanQuery, listOf("videos"), "")
+                    val info = SearchInfo.getInfo(ServiceList.YouTube, handler)
+                    info.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { mapBrowseItem(it) }
+                        .distinctBy { it.videoId }
+                        .take(maxItems)
+                }.onFailure { err ->
+                    safeWarn("searchVideos failed for '$cleanQuery'", err)
+                }.getOrDefault(emptyList())
+            }
+        } ?: emptyList()
+    }
+
+    suspend fun fetchTrendingVideos(
+        maxItems: Int = 24,
+        httpClient: OkHttpClient? = null
+    ): List<YouTubeBrowseItem> = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(BROWSE_TIMEOUT_MS) {
+            browseSemaphore.withPermit {
+                runCatching {
+                    ensureInitialized(httpClient)
+                    val yt = ServiceList.YouTube
+                    val kioskList = yt.kioskList
+                    val kioskId = kioskList.defaultKioskId.ifBlank { "Trending" }
+                    val extractor = kioskList.getExtractorById(kioskId, null)
+                        ?: kioskList.defaultKioskExtractor
+                    val info = KioskInfo.getInfo(extractor)
+                    val items = info.relatedItems
+                        .filterIsInstance<StreamInfoItem>()
+                        .mapNotNull { mapBrowseItem(it) }
+                        .distinctBy { it.videoId }
+                        .take(maxItems)
+                    if (items.isNotEmpty()) return@runCatching items
+                    emptyList()
+                }.onFailure { err ->
+                    safeWarn("fetchTrendingVideos kiosk failed", err)
+                }.getOrDefault(emptyList())
+            }
+        } ?: emptyList()
+    }
+
+    private fun mapBrowseItem(item: StreamInfoItem): YouTubeBrowseItem? {
+        val url = item.url.ifBlank { return null }
+        val id = YouTubeStreamResolver.extractDirectVideoId(url) ?: return null
+        val isLive = item.streamType == StreamType.LIVE_STREAM ||
+            item.streamType == StreamType.AUDIO_LIVE_STREAM
+        val dur = if (!isLive && item.duration > 0) formatDuration(item.duration) else ""
+        val thumb = item.thumbnails.lastOrNull()?.url?.takeIf { it.startsWith("http") }
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+        val viewsText = if (item.viewCount >= 0) formatCompactCount(item.viewCount, isLive) else ""
+        return YouTubeBrowseItem(
+            videoId = id,
+            title = item.name.trim().ifBlank { id },
+            uploaderName = item.uploaderName.orEmpty().trim(),
+            durationText = dur,
+            metaText = item.textualUploadDate.orEmpty().trim(),
+            thumbnailUrl = thumb,
+            isLive = isLive,
+            viewCountText = viewsText
+        )
+    }
+
+    private fun formatCompactCount(count: Long, isLive: Boolean): String {
+        val suffix = if (isLive) " 人在看" else " 次观看"
+        return when {
+            count >= 100_000_000L -> String.format(Locale.US, "%.1f亿%s", count / 100_000_000.0, suffix)
+            count >= 10_000L -> String.format(Locale.US, "%.1f万%s", count / 10_000.0, suffix)
+            count > 0L -> "$count$suffix"
+            else -> ""
+        }
+    }
+
     private fun mapStreamItem(item: StreamInfoItem): YouTubeStreamResolver.YouTubeVideoItem? {
         val url = item.url.ifBlank { return null }
         val id = YouTubeStreamResolver.extractDirectVideoId(url) ?: return null
@@ -494,12 +605,16 @@ object NewPipeYouTubeExtractor {
             item.streamType == StreamType.AUDIO_LIVE_STREAM
         val dur = if (!isLive && item.duration > 0) formatDuration(item.duration) else ""
         val meta = item.textualUploadDate.orEmpty()
+        val thumb = item.thumbnails.lastOrNull()?.url?.takeIf { it.startsWith("http") }
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
         return YouTubeStreamResolver.YouTubeVideoItem(
             videoId = id,
             title = item.name.trim().ifBlank { id },
             durationText = dur,
             metaText = meta,
-            isLive = isLive
+            isLive = isLive,
+            thumbnailUrl = thumb,
+            uploaderName = item.uploaderName.orEmpty().trim()
         )
     }
 
