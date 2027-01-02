@@ -10,8 +10,6 @@ import com.example.dvr.RecordingItem
 import com.example.model.Channel
 import com.example.model.EngineType
 import com.example.model.StreamSource
-import com.example.player.NewPipeYouTubeExtractor
-import com.example.player.YouTubeStreamResolver
 
 @Immutable
 data class GroupEntry(
@@ -42,31 +40,7 @@ sealed class OverlayMode {
     data object NativeImport : OverlayMode()
     data object Dvr : OverlayMode()
     data object QrZoom : OverlayMode()
-    data object YouTubeHub : OverlayMode()
-    data object EpisodePicker : OverlayMode()
 }
-
-@Immutable
-data class YouTubeHubState(
-    val selectedTab: Int = 0, // 0=热门发现, 1=搜索结果, 2=已导入频道
-    val searchQuery: String = "",
-    val trendingItems: List<NewPipeYouTubeExtractor.YouTubeBrowseItem> = emptyList(),
-    val searchResults: List<NewPipeYouTubeExtractor.YouTubeBrowseItem> = emptyList(),
-    val importedChannels: List<Channel> = emptyList(),
-    val isLoading: Boolean = false,
-    val errorText: String = "",
-    val activeVideoId: String = ""
-)
-
-@Immutable
-data class EpisodePickerState(
-    val playlistTitle: String = "",
-    val sourceUrl: String = "",
-    val episodes: List<YouTubeStreamResolver.YouTubeVideoItem> = emptyList(),
-    val activeVideoId: String = "",
-    val isLoading: Boolean = false,
-    val errorText: String = ""
-)
 
 @Immutable
 data class DialogOption(
@@ -169,12 +143,6 @@ data class TiviUiState(
     val selectedStorageId: String = "",
     val remuxProgressMap: Map<String, Int> = emptyMap(),
 
-    // YouTube Hub & Episode Picker
-    val youtubeHub: YouTubeHubState = YouTubeHubState(),
-    val episodePicker: EpisodePickerState = EpisodePickerState(),
-    val isCurrentChannelYouTube: Boolean = false,
-    val currentChannelEpisodeCount: Int = 0,
-
     // Modal dialog
     val dialog: TiviDialogState? = null
 )
@@ -188,8 +156,6 @@ interface TiviActions {
     fun onOpenImport()
     fun onOpenDvr()
     fun onOpenQrZoom()
-    fun onOpenYouTubeHub()
-    fun onOpenEpisodes()
     fun onReload()
     fun onRetryLoadChannels()
     fun onRetryPlayback()
@@ -255,16 +221,6 @@ interface TiviActions {
 
     // Dialog
     fun onDismissDialog()
-
-    // YouTube Hub & Episodes
-    fun onYouTubeTabSelected(tab: Int)
-    fun onYouTubeSearchQueryChanged(query: String)
-    fun onYouTubeSubmitSearch()
-    fun onYouTubeRefreshTrending()
-    fun onPlayYouTubeVideo(item: NewPipeYouTubeExtractor.YouTubeBrowseItem)
-    fun onSelectImportedYouTubeChannel(channel: Channel)
-    fun onSelectEpisode(item: YouTubeStreamResolver.YouTubeVideoItem)
-    fun onRefreshEpisodes()
 
     // EPG preview helper for channel card
     fun getEpgPreview(channel: Channel): Pair<String, Int>?

@@ -40,7 +40,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.List
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -311,7 +310,7 @@ fun QuickBarCapsule(
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier) {
-        val needsScroll = maxWidth < 388.dp
+        val needsScroll = maxWidth < 332.dp
         val scrollMod = if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier
         Row(
             modifier = Modifier
@@ -326,18 +325,6 @@ fun QuickBarCapsule(
                 desc = "频道列表",
                 tag = "quick_drawer_button",
                 onClick = actions::onOpenDrawer
-            )
-            QuickIconBtn(
-                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                desc = "选集",
-                tag = "quick_episodes_button",
-                tint = if (state.isCurrentChannelYouTube || state.currentChannelEpisodeCount > 0) {
-                    TiviColors.AccentRose
-                } else {
-                    TiviColors.TextPrimary
-                },
-                badgeCount = state.currentChannelEpisodeCount.takeIf { it > 1 },
-                onClick = actions::onOpenEpisodes
             )
             QuickIconBtn(
                 icon = Icons.Rounded.Tune,
