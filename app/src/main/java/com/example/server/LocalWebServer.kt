@@ -188,6 +188,7 @@ class LocalWebServer(
     private val activeClients = ConcurrentHashMap<String, Long>()
     private val wsSessions = ConcurrentHashMap<String, DefaultWebSocketServerSession>()
     @Volatile private var lastReportedClientCount = -1
+    @Volatile private var isStopped = false
     @Volatile private var cachedIndexHtml: String? = null
     @Volatile private var serverEngine: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
     private var serverScope: CoroutineScope? = null
@@ -204,6 +205,7 @@ class LocalWebServer(
 
     fun start() {
         if (serverEngine != null) return
+        isStopped = false
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         serverScope = scope
         val engine = embeddedServer(CIO, host = "0.0.0.0", port = boundPort) {
@@ -319,6 +321,7 @@ class LocalWebServer(
     }
 
     fun stop() {
+        isStopped = true
         statusBroadcastJob?.cancel()
         statusBroadcastJob = null
         val sessions = wsSessions.values.toList()
@@ -328,7 +331,6 @@ class LocalWebServer(
         val engine = serverEngine
         serverEngine = null
         activeClients.clear()
-        reportActiveClientsIfChanged(0)
         if (sessions.isNotEmpty()) {
             sessions.forEach { session ->
                 runCatching {
@@ -339,7 +341,12 @@ class LocalWebServer(
             }
         }
         scope?.cancel()
-        runCatching { engine?.stop(150L, 500L) }
+        if (engine != null) {
+            Thread({ runCatching { engine.stop(0L, 250L) } }, "tivi-ktor-stop").apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     fun broadcastStatus() {
@@ -521,9 +528,13 @@ class LocalWebServer(
     private fun currentActiveClientCount(): Int = maxOf(activeClients.size, wsSessions.size)
 
     private fun reportActiveClientsIfChanged(count: Int) {
-        if (count == lastReportedClientCount) return
+        if (isStopped || count == lastReportedClientCount) return
         lastReportedClientCount = count
-        mainHandler.post { remoteListener.onActiveClientsChanged(count) }
+        mainHandler.post {
+            if (!isStopped) {
+                remoteListener.onActiveClientsChanged(count)
+            }
+        }
     }
 
     private suspend fun ApplicationCall.serveWebConsole() {
@@ -1779,7 +1790,7 @@ class LocalWebServer(
         const val CAST_GROUP_NAME = "我的投屏"
         const val SERVER_ENGINE_LABEL = "ktor-cio/3.6.3"
         private const val MAX_PORT_ATTEMPTS = 25
-        private const val MAX_BODY_BYTES = 10 * 1024 * 1024
+        private const val MAX_BODY_BYTES = 5 * 1024 * 1024
         private const val MAX_BATCH_DELETE = 500
         private const val MAX_CAST_URL_LEN = 4096
         private const val MAX_CAST_NAME_LEN = 80
@@ -1797,16 +1808,29 @@ class LocalWebServer(
             preferredPort: Int = DEFAULT_PORT
         ): LocalWebServer {
             var lastException: Throwable? = null
-            for (offset in 0 until MAX_PORT_ATTEMPTS) {
-                val candidatePort = preferredPort + offset
+            val candidatePorts = buildList {
+                for (offset in 0 until MAX_PORT_ATTEMPTS) add(preferredPort + offset)
+                val ephemeral = runCatching { java.net.ServerSocket(0).use { it.localPort } }.getOrDefault(0)
+                if (ephemeral > 0 && !contains(ephemeral)) add(ephemeral)
+            }
+            for (candidatePort in candidatePorts) {
                 val server = LocalWebServer(context, repository, remoteListener, candidatePort)
                 try {
                     server.start()
                     return server
+                } catch (ce: CancellationException) {
+                    runCatching { server.stop() }
+                    throw ce
                 } catch (e: BindException) {
                     lastException = e
                     runCatching { server.stop() }
                 } catch (e: IOException) {
+                    lastException = e
+                    runCatching { server.stop() }
+                } catch (e: SecurityException) {
+                    lastException = e
+                    runCatching { server.stop() }
+                } catch (e: IllegalStateException) {
                     lastException = e
                     runCatching { server.stop() }
                 }

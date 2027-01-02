@@ -1,6 +1,8 @@
 package com.example.player
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
@@ -56,12 +58,15 @@ object NewPipeYouTubeExtractor {
     private const val EXTRACT_TIMEOUT_MS = 10_000L
     private const val PLAYLIST_TIMEOUT_MS = 10_000L
     private const val UPDATE_CHECK_TIMEOUT_MS = 6_000L
+    private const val MAX_RESPONSE_BYTES = 4L * 1024L * 1024L
+    private const val MAX_API_BYTES = 512L * 1024L
     private const val LOG_TAG = "NewPipeYT"
     private val PLAYLISTS_TAIL_REGEX = Regex("""/playlists/?$""", RegexOption.IGNORE_CASE)
     private const val DEFAULT_DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val initialized = AtomicBoolean(false)
+    private val extractSemaphore = Semaphore(1)
 
     @Volatile
     var lastUpdateCheckResult: UpdateCheckResult? = null
@@ -275,7 +280,7 @@ object NewPipeYouTubeExtractor {
             .build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
-            val body = resp.body.string()
+            val body = readBodyBounded(resp.body, MAX_API_BYTES)
             if (body.isBlank()) return@use null
             val json = org.json.JSONObject(body)
             val tag = json.optString("tag_name").trim()
@@ -317,9 +322,10 @@ object NewPipeYouTubeExtractor {
         httpClient: OkHttpClient? = null
     ): ExtractedStreams? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(EXTRACT_TIMEOUT_MS) {
-            runCatching {
-                ensureInitialized(httpClient)
-                val info = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
+            extractSemaphore.withPermit {
+                runCatching {
+                    ensureInitialized(httpClient)
+                    val info = StreamInfo.getInfo(ServiceList.YouTube, videoUrl)
                 val isLive = preferLive ||
                     info.streamType == StreamType.LIVE_STREAM ||
                     info.streamType == StreamType.AUDIO_LIVE_STREAM
@@ -399,6 +405,7 @@ object NewPipeYouTubeExtractor {
             }.onFailure { err ->
                 safeWarn("extractStreams failed for $videoUrl", err)
             }.getOrNull()
+            }
         }
     }
 
@@ -408,14 +415,15 @@ object NewPipeYouTubeExtractor {
         httpClient: OkHttpClient? = null
     ): YouTubeStreamResolver.YouTubePlaylistInfo? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(PLAYLIST_TIMEOUT_MS) {
-            runCatching {
-                ensureInitialized(httpClient)
-                val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
-                val lower = normalized.lowercase(Locale.ROOT)
-                val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
-                val isPlaylistsTab = PLAYLISTS_TAIL_REGEX.containsMatchIn(withoutQuery)
-                val isPlaylist = YouTubeStreamResolver.isSinglePlaylistUrl(normalized) ||
-                    (lower.contains("list=") && !isPlaylistsTab)
+            extractSemaphore.withPermit {
+                runCatching {
+                    ensureInitialized(httpClient)
+                    val normalized = YouTubeStreamResolver.normalizeYouTubeUrl(rawUrl)
+                    val lower = normalized.lowercase(Locale.ROOT)
+                    val withoutQuery = normalized.substringBefore('?').substringBefore('#').trimEnd('/')
+                    val isPlaylistsTab = PLAYLISTS_TAIL_REGEX.containsMatchIn(withoutQuery)
+                    val isPlaylist = YouTubeStreamResolver.isSinglePlaylistUrl(normalized) ||
+                        (lower.contains("list=") && !isPlaylistsTab)
                 if (isPlaylist) {
                     val info = PlaylistInfo.getInfo(ServiceList.YouTube, normalized)
                     val items = info.relatedItems
@@ -475,6 +483,7 @@ object NewPipeYouTubeExtractor {
             }.onFailure { err ->
                 safeWarn("extractVideoList failed for $rawUrl", err)
             }.getOrNull()
+            }
         }
     }
 
@@ -590,7 +599,7 @@ object NewPipeYouTubeExtractor {
                 if (resp.code == 429) {
                     throw ReCaptchaException("reCaptcha Challenge requested", url)
                 }
-                val responseBody = resp.body.string()
+                val responseBody = readBodyBounded(resp.body, MAX_RESPONSE_BYTES)
                 val latestUrl = resp.request.url.toString()
                 return Response(
                     resp.code,
@@ -603,5 +612,18 @@ object NewPipeYouTubeExtractor {
         }
 
         private fun toMultimap(headers: Headers): Map<String, List<String>> = headers.toMultimap()
+    }
+
+    private fun readBodyBounded(body: okhttp3.ResponseBody, maxBytes: Long): String {
+        val source = body.source()
+        val buffer = okio.Buffer()
+        var total = 0L
+        while (total < maxBytes) {
+            val remaining = maxBytes - total
+            val chunk = source.read(buffer, minOf(32_768L, remaining))
+            if (chunk <= 0L) break
+            total += chunk
+        }
+        return buffer.readUtf8()
     }
 }

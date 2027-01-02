@@ -1026,13 +1026,31 @@ class StreamRecorder(
 
     private fun fetchText(url: String, source: StreamSource): String? = runCatching {
         httpClient.newCall(buildAuthorizedRequest(url, source).build()).execute().use { res ->
-            if (!res.isSuccessful) null else res.body.string()
+            if (!res.isSuccessful) return@use null
+            val src = res.body.source()
+            val buf = okio.Buffer()
+            var total = 0L
+            while (total < MAX_PLAYLIST_BYTES) {
+                val chunk = src.read(buf, minOf(32_768L, MAX_PLAYLIST_BYTES - total))
+                if (chunk <= 0L) break
+                total += chunk
+            }
+            buf.readUtf8()
         }
     }.getOrNull()
 
     private fun fetchBytes(url: String, source: StreamSource): ByteArray? = runCatching {
         httpClient.newCall(buildAuthorizedRequest(url, source).build()).execute().use { res ->
-            if (!res.isSuccessful) null else res.body.bytes()
+            if (!res.isSuccessful) return@use null
+            val src = res.body.source()
+            val buf = okio.Buffer()
+            var total = 0L
+            while (total < MAX_KEY_BYTES) {
+                val chunk = src.read(buf, minOf(8_192L, MAX_KEY_BYTES - total))
+                if (chunk <= 0L) break
+                total += chunk
+            }
+            buf.readByteArray()
         }
     }.getOrNull()
 
@@ -1222,5 +1240,7 @@ class StreamRecorder(
         private const val MAX_RETRIES_PER_SOURCE = 3
         private const val MAX_TOTAL_RECONNECTS = 60
         private const val MAX_EMPTY_HLS_POLLS = 14
+        private const val MAX_PLAYLIST_BYTES = 2L * 1024L * 1024L
+        private const val MAX_KEY_BYTES = 64L * 1024L
     }
 }

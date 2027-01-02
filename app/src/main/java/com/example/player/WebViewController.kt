@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -164,13 +165,17 @@ class WebViewController(
                     webView,
                     object : WebViewRenderProcessClient() {
                         override fun onRenderProcessUnresponsive(view: WebView, renderer: WebViewRenderProcess?) {
-                            if (isDestroyed) return
+                            if (isDestroyed || isRenderProcessDead) return
                             // Gracefully terminate hung renderer so we fail over instead of triggering ANR
                             val terminated = runCatching { renderer?.terminate() ?: false }.getOrDefault(false)
                             if (terminated) {
                                 isRenderProcessDead = true
-                                cancelPageTimeout()
-                                callbacks.onStreamError(activeSessionId, "网页渲染器无响应，正在切线")
+                                runOnMainImmediate {
+                                    if (isDestroyed) return@runOnMainImmediate
+                                    cancelPageTimeout()
+                                    runCatching { webView.visibility = View.GONE }
+                                    callbacks.onStreamError(activeSessionId, "网页渲染器无响应，正在切线")
+                                }
                             }
                         }
 
@@ -185,30 +190,34 @@ class WebViewController(
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
-                val allowed = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
-                }.toTypedArray()
-                if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
+                runCatching {
+                    val allowed = request.resources.filter {
+                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    }.toTypedArray()
+                    if (allowed.isNotEmpty()) request.grant(allowed) else request.deny()
+                }
             }
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                if (request != null && !request.isForMainFrame) {
-                    val uri = request.url
-                    if (uri != null) {
-                        if (!isRawMode && !isEmbeddedHtmlMode) {
-                            val blockStatus = getBlockedResourceResponse(uri, currentUrl)
-                            if (blockStatus != null) return blockStatus
-                        }
-                        if (sniffingEnabled && !isRawMode) {
-                            val reqUrl = uri.toString()
-                            if (isSniffableStreamUrl(reqUrl)) {
-                                trySniffStreamUrl(reqUrl, request.requestHeaders ?: emptyMap())
+                return runCatching {
+                    if (request != null && !request.isForMainFrame && !isDestroyed && !isRenderProcessDead) {
+                        val uri = request.url
+                        if (uri != null) {
+                            if (!isRawMode && !isEmbeddedHtmlMode) {
+                                val blockStatus = getBlockedResourceResponse(uri, currentUrl)
+                                if (blockStatus != null) return@runCatching blockStatus
+                            }
+                            if (sniffingEnabled && !isRawMode) {
+                                val reqUrl = uri.toString()
+                                if (isSniffableStreamUrl(reqUrl)) {
+                                    trySniffStreamUrl(reqUrl, request.requestHeaders ?: emptyMap())
+                                }
                             }
                         }
                     }
-                }
-                return super.shouldInterceptRequest(view, request)
+                    super.shouldInterceptRequest(view, request)
+                }.getOrElse { super.shouldInterceptRequest(view, request) }
             }
 
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -334,8 +343,12 @@ class WebViewController(
             override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                 if (isDestroyed) return true
                 isRenderProcessDead = true
-                cancelPageTimeout()
-                callbacks.onStreamError(activeSessionId, "网页渲染进程异常，正在切线")
+                runOnMainImmediate {
+                    if (isDestroyed) return@runOnMainImmediate
+                    cancelPageTimeout()
+                    runCatching { webView.visibility = View.GONE }
+                    callbacks.onStreamError(activeSessionId, "网页渲染进程异常，正在切线")
+                }
                 return true
             }
         }
@@ -348,7 +361,9 @@ class WebViewController(
             repository.scripts.collectLatest { updated ->
                 val changed = latestScripts != updated
                 latestScripts = updated
-                if (changed && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode && webView.visibility == View.VISIBLE) {
+                if (changed && !isDestroyed && !isRenderProcessDead &&
+                    currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode && webView.visibility == View.VISIBLE
+                ) {
                     hotReloadScriptsOnCurrentPage()
                 }
             }
@@ -521,10 +536,14 @@ class WebViewController(
     fun setUserAgentMode(mode: UserAgentMode, reloadIfActive: Boolean = true) {
         if (userAgentMode == mode) return
         userAgentMode = mode
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             activeUserAgent = resolveUserAgent(currentSource?.userAgent.orEmpty())
-            webView.settings.userAgentString = activeUserAgent
-            if (reloadIfActive && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) webView.reload()
+            runCatching { webView.settings.userAgentString = activeUserAgent }
+            if (reloadIfActive && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                runCatching { webView.reload() }
+            }
         }
     }
 
@@ -533,11 +552,15 @@ class WebViewController(
     fun setRawMode(enabled: Boolean, reloadCurrent: Boolean = true) {
         if (isRawMode == enabled) return
         isRawMode = enabled
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             if (!enabled) runCatching { CookieManager.getInstance().flush() }
-            webView.alpha = 1f
+            runCatching { webView.alpha = 1f }
             updateWebViewFocusability()
-            if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) webView.reload()
+            if (reloadCurrent && currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK) {
+                runCatching { webView.reload() }
+            }
         }
     }
 
@@ -551,10 +574,12 @@ class WebViewController(
         webRenderMode = webRenderMode.next()
         prefs.edit().putString(KEY_WEB_RENDER_MODE, webRenderMode.name).apply()
         val label = webRenderMode.label
+        if (isDestroyed || isRenderProcessDead) return label
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             applyWebLayerType()
             if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && webView.visibility == View.VISIBLE) {
-                webView.reload()
+                runCatching { webView.reload() }
             }
         }
         return label
@@ -601,17 +626,25 @@ class WebViewController(
     }
 
     fun setMuted(muted: Boolean) {
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             val s = if (muted) "true" else "false"
-            webView.evaluateJavascript("(function(){function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){m.muted=$s;if(!$s)m.volume=1.0;});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
+            runCatching {
+                webView.evaluateJavascript("(function(){function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){m.muted=$s;if(!$s)m.volume=1.0;});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
+            }
         }
     }
 
     fun setPaused(paused: Boolean) {
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             val flag = if (paused) "true" else "false"
             val act = if (paused) "m.pause()" else "m.play()"
-            webView.evaluateJavascript("(function(){window.__TVAUTO_USER_PAUSED__=$flag;function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{$act;}catch(e){}});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
+            runCatching {
+                webView.evaluateJavascript("(function(){window.__TVAUTO_USER_PAUSED__=$flag;function f(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{$act;}catch(e){}});d.querySelectorAll('iframe').forEach(function(r){try{f(r.contentDocument);}catch(e){}});}f(document);})();", null)
+            }
         }
     }
 
@@ -621,7 +654,9 @@ class WebViewController(
             else -> "contain"
         }
         activeVideoObjectFit = safeFit
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode) {
                 runCatching {
                     webView.evaluateJavascript(
@@ -641,7 +676,9 @@ class WebViewController(
         }
         activeYouTubeQuality = safeQ
         activeYouTubeQualityExplicit = isExplicit
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
             if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode &&
                 YouTubeStreamResolver.isYouTubeUrl(currentUrl)
             ) {
@@ -657,8 +694,10 @@ class WebViewController(
     }
 
     fun refreshVideoLayout() {
+        if (isDestroyed || isRenderProcessDead) return
         runOnMainImmediate {
-            webView.requestLayout()
+            if (isDestroyed || isRenderProcessDead) return@runOnMainImmediate
+            runCatching { webView.requestLayout() }
             if (currentUrl.isNotBlank() && currentUrl != ABOUT_BLANK && !isRawMode) {
                 val fit = activeVideoObjectFit
                 runCatching {
@@ -726,15 +765,19 @@ class WebViewController(
         runOnMainImmediate {
             if (isDestroyed) return@runOnMainImmediate
             cancelPageTimeout()
-            webView.alpha = 1f
-            if (clearBlank) webView.visibility = View.GONE
+            runCatching { webView.alpha = 1f }
+            if (clearBlank) runCatching { webView.visibility = View.GONE }
+            if (isRenderProcessDead) {
+                if (clearBlank) isBlankAndIdle = true
+                return@runOnMainImmediate
+            }
             runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
             runCatching { webView.stopLoading() }
             if (clearBlank) {
                 runCatching { webView.loadUrl(ABOUT_BLANK) }
                 isBlankAndIdle = true
             }
-            if (pauseEngine && !isWebEnginePaused && !isRenderProcessDead) {
+            if (pauseEngine && !isWebEnginePaused) {
                 // Only pause THIS WebView; never call pauseTimers(), which freezes all WebView JS timers process-wide.
                 runCatching { webView.onPause() }
                 isWebEnginePaused = true
@@ -752,24 +795,29 @@ class WebViewController(
         scriptsObserverJob?.cancel()
         scope.cancel()
         val cleanup = {
-            runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
-            runCatching { webView.stopLoading() }
-            runCatching { webView.onPause() }
+            if (!isRenderProcessDead) {
+                runCatching { webView.evaluateJavascript(STOP_ALL_MEDIA_JS, null) }
+                runCatching { webView.stopLoading() }
+                runCatching { webView.onPause() }
+            }
             runCatching { webView.removeJavascriptInterface(JS_BRIDGE_NAME) }
+            runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
             runCatching { webView.destroy() }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) cleanup() else mainHandler.post { cleanup() }
     }
 
     private fun hotReloadScriptsOnCurrentPage() {
+        if (isDestroyed || isRenderProcessDead) return
         val session = activeSessionId
         val url = currentUrl
         if (url.isBlank() || url == ABOUT_BLANK) return
-        webView.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null)
+        runCatching { webView.evaluateJavascript(RESET_SCRIPT_LOCKS_JS, null) }
         injectAppropriateScripts(session, url)
     }
 
     private fun injectAppropriateScripts(sessionId: Long, url: String) {
+        if (isDestroyed || isRenderProcessDead) return
         if (isRawMode) {
             callbacks.onScriptEvaluated(sessionId, scriptName = null, rawMode = true)
             return
@@ -786,11 +834,13 @@ class WebViewController(
         val matched = findMatchingUserScripts(url, latestScripts)
         if (matched.isNotEmpty()) {
             for (s in matched) {
-                webView.evaluateJavascript("(function(){try{${s.jsCode}}catch(e){console.error('TiviAuto UserScript error:',e);}})();", null)
+                runCatching {
+                    webView.evaluateJavascript("(function(){try{${s.jsCode}}catch(e){console.error('TiviAuto UserScript error:',e);}})();", null)
+                }
             }
             callbacks.onScriptEvaluated(sessionId, matched.joinToString(", ") { it.name }, false)
         } else {
-            webView.evaluateJavascript(UNIVERSAL_VIDEO_RESIZE_JS, null)
+            runCatching { webView.evaluateJavascript(UNIVERSAL_VIDEO_RESIZE_JS, null) }
             callbacks.onScriptEvaluated(sessionId, "默认满屏播放", false)
         }
     }
@@ -803,7 +853,9 @@ class WebViewController(
             s.enabled && p.isNotEmpty() && when {
                 p == "*" || url.equals(p, true) -> true
                 host.isNotBlank() && (host.equals(p, true) || host.endsWith(".$p", true)) -> true
-                p.contains('*') -> Regex(Regex.escape(p).replace("\\*", ".*"), RegexOption.IGNORE_CASE).containsMatchIn(url)
+                p.contains('*') -> runCatching {
+                    Regex(Regex.escape(p).replace("\\*", ".*"), RegexOption.IGNORE_CASE).containsMatchIn(url)
+                }.getOrDefault(false)
                 else -> url.contains(p, true)
             }
         }

@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.util.Log
 import com.example.di.AppContainer
 import java.io.File
@@ -17,6 +18,21 @@ class TiviAutoApp : Application() {
         super.onCreate()
         installCrashRecorder()
         appContainer = AppContainer(applicationContext)
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && ::appContainer.isInitialized) {
+            runCatching { appContainer.youtubeResolver.invalidateCachesAndCooldown() }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (::appContainer.isInitialized) {
+            runCatching { appContainer.youtubeResolver.invalidateCachesAndCooldown() }
+        }
     }
 
     private fun installCrashRecorder() {

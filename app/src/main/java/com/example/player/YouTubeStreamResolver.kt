@@ -627,7 +627,7 @@ class YouTubeStreamResolver(
             .build()
         probeClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
-            val text = response.body.string()
+            val text = readBodyBounded(response.body, MAX_SMALL_JSON_BYTES)
             extractVisitorDataFromVisitorIdResponse(text)?.also { vd ->
                 cachedVisitorData = vd
                 visitorDataExpiresAtMs = System.currentTimeMillis() + VISITOR_DATA_TTL_MS
@@ -645,7 +645,7 @@ class YouTubeStreamResolver(
             .build()
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return@use null
-            val text = response.body.string()
+            val text = readBodyBounded(response.body, MAX_SMALL_JSON_BYTES)
             if (text.isBlank()) return@use null
             val json = JSONObject(text)
             val title = cleanTitle(json.optString("title"))
@@ -1297,7 +1297,7 @@ class YouTubeStreamResolver(
             if (!response.isSuccessful) {
                 return@use SingleClientResponse()
             }
-            val text = response.body.string()
+            val text = readBodyBounded(response.body, MAX_INNERTUBE_JSON_BYTES)
             if (text.isBlank()) return@use SingleClientResponse()
 
             val root = runCatching { JSONObject(text) }.getOrNull()
@@ -1356,7 +1356,9 @@ class YouTubeStreamResolver(
             "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
         private const val INNERTUBE_VISITOR_ID_ENDPOINT =
             "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false"
-        private const val MAX_HTML_BYTES = 4L * 1024L * 1024L
+        private const val MAX_HTML_BYTES = 3L * 1024L * 1024L
+        private const val MAX_INNERTUBE_JSON_BYTES = 2L * 1024L * 1024L
+        private const val MAX_SMALL_JSON_BYTES = 256L * 1024L
         private const val MIN_PARTIAL_HTML_BYTES = 8L * 1024L
         private const val MAX_RSS_BYTES = 512L * 1024L
         private const val CACHE_HLS_TTL_MS = 10L * 60L * 1000L
@@ -1372,10 +1374,23 @@ class YouTubeStreamResolver(
         private const val MAX_TITLE_LEN = 60
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
+        private fun readBodyBounded(body: okhttp3.ResponseBody, maxBytes: Long): String {
+            val source = body.source()
+            val buffer = okio.Buffer()
+            var total = 0L
+            while (total < maxBytes) {
+                val remaining = maxBytes - total
+                val chunk = source.read(buffer, minOf(32_768L, remaining))
+                if (chunk <= 0L) break
+                total += chunk
+            }
+            return buffer.readUtf8()
+        }
+
         private val probeClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
                 .connectTimeout(2200, TimeUnit.MILLISECONDS)
                 .readTimeout(2800, TimeUnit.MILLISECONDS)
                 .followRedirects(true)
@@ -1599,13 +1614,13 @@ class YouTubeStreamResolver(
 
         private fun buildDefaultClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {
-                maxRequests = 16
-                maxRequestsPerHost = 6
+                maxRequests = 10
+                maxRequestsPerHost = 4
             }
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+                .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
                 .connectTimeout(2500, TimeUnit.MILLISECONDS)
                 .readTimeout(3500, TimeUnit.MILLISECONDS)
                 .writeTimeout(2500, TimeUnit.MILLISECONDS)
@@ -1617,7 +1632,7 @@ class YouTubeStreamResolver(
         private fun buildHtmlClient(): OkHttpClient {
             return OkHttpClient.Builder()
                 .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
+                .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
                 .connectTimeout(4500, TimeUnit.MILLISECONDS)
                 .readTimeout(8500, TimeUnit.MILLISECONDS)
                 .writeTimeout(4000, TimeUnit.MILLISECONDS)
@@ -2005,9 +2020,11 @@ class YouTubeStreamResolver(
         }
 
         private fun decodeJsStringLiteral(src: String, openQuoteIdx: Int, quote: Char): String? {
+            val maxLen = MAX_HTML_BYTES.toInt()
             val sb = StringBuilder()
             var i = openQuoteIdx + 1
             while (i < src.length) {
+                if (sb.length >= maxLen) return null
                 val ch = src[i]
                 if (ch == quote) {
                     return sb.toString()

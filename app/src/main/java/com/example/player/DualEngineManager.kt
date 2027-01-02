@@ -298,6 +298,7 @@ class DualEngineManager(
     }
 
     fun setYouTubeQualityPref(pref: YouTubeStreamResolver.YouTubeQualityPref): String {
+        if (isReleased) return ""
         youtubeQualityPref = pref
         prefs.edit().putString(KEY_YOUTUBE_QUALITY_PREF, pref.key).apply()
         val eff = getEffectiveYouTubeQuality()
@@ -442,8 +443,9 @@ class DualEngineManager(
      * Does not disturb any ongoing background recording.
      */
     fun playLocalRecording(uris: List<Uri>, mimeType: String?) {
+        if (isReleased) return
         runOnMainImmediate {
-            if (uris.isEmpty()) return@runOnMainImmediate
+            if (isReleased || uris.isEmpty()) return@runOnMainImmediate
             val sessionId = sessionCounter.incrementAndGet()
             currentSessionId = sessionId
             currentChannel = null
@@ -462,8 +464,10 @@ class DualEngineManager(
     }
 
     fun setMuted(muted: Boolean) {
+        if (isReleased) return
         userMuted = muted
         runOnMainImmediate {
+            if (isReleased) return@runOnMainImmediate
             exoController.setMuted(muted)
             webController.setMuted(muted)
         }
@@ -472,12 +476,14 @@ class DualEngineManager(
     fun isMuted(): Boolean = userMuted
 
     fun cycleResizeMode(): String {
+        if (isReleased) return ""
         val label = exoController.cycleResizeMode()
         webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
         return label
     }
 
     fun setResizeModeIndex(index: Int): String {
+        if (isReleased) return ""
         val label = exoController.setResizeModeIndex(index)
         webController.setVideoObjectFit(exoController.getCurrentObjectFitCss())
         return label
@@ -492,9 +498,11 @@ class DualEngineManager(
      * Returns true if playback is now paused, false if resumed.
      */
     fun toggleUserPlayPause(): Boolean {
+        if (isReleased) return userPaused
         val nextPaused = !userPaused
         userPaused = nextPaused
         runOnMainImmediate {
+            if (isReleased) return@runOnMainImmediate
             when (currentEngineType) {
                 EngineType.EXO, EngineType.AUTO -> {
                     if (nextPaused) exoController.pause() else exoController.resume()
@@ -508,20 +516,25 @@ class DualEngineManager(
     }
 
     fun onHostResume() {
+        if (isReleased) return
         runOnMainImmediate {
-            if (currentChannel != null && !userPaused) {
+            if (!isReleased && currentChannel != null && !userPaused) {
                 resumeActiveEngine()
             }
         }
     }
 
     fun onHostStop() {
+        if (isReleased) return
         runOnMainImmediate {
-            muteOrPauseActiveEngine(pause = true, muted = userMuted)
+            if (!isReleased) {
+                muteOrPauseActiveEngine(pause = true, muted = userMuted)
+            }
         }
     }
 
     fun refreshWebLayout() {
+        if (isReleased) return
         webController.refreshVideoLayout()
     }
 
@@ -655,41 +668,48 @@ class DualEngineManager(
                         // Always try InnerTube native HLS/adaptive/MP4 resolution (ANDROID_VR / IOS / VISIONOS / etc.).
                         // Anonymous cookies are never sent to native clients (shouldSendCookiesToClient), and
                         // cooling-down clients are skipped in 0ms without blocking WebView fallback.
-                        var resolved = youtubeResolver.resolve(
-                            source.url,
-                            maxHeight = effHeight,
-                            skipInnerTube = false,
-                            knownIsLive = liveHint
-                        )
-                        // If a non-live YouTube author list/playlist URL failed direct resolution, fetch its video list
-                        // (HTML + RSS + NewPipeExtractor) and resolve the latest/most recent video directly.
-                        // For /streams and /live URLs, resolveChannelVideo already searched /streams + /live HTML + NewPipe,
-                        // so check only the cached playlist here instead of re-downloading multi-MB HTML twice.
-                        val normSourcePath = YouTubeStreamResolver.normalizeYouTubeUrl(source.url)
-                            .substringBefore('?').substringBefore('#').trimEnd('/')
-                        val isStrictLiveUrl = normSourcePath.endsWith("/live", ignoreCase = true) ||
-                            normSourcePath.endsWith("/streams", ignoreCase = true)
-                        if (resolved == null && YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(source.url)) {
-                            val listInfo = if (isStrictLiveUrl) {
-                                youtubeResolver.getCachedPlaylist(source.url)
-                            } else {
-                                youtubeResolver.getCachedPlaylist(source.url) ?: runCatching {
-                                    youtubeResolver.fetchVideoList(source.url, maxItems = 20)
-                                }.getOrNull()
+                        var resolved = try {
+                            var candidate = youtubeResolver.resolve(
+                                source.url,
+                                maxHeight = effHeight,
+                                skipInnerTube = false,
+                                knownIsLive = liveHint
+                            )
+                            // If a non-live YouTube author list/playlist URL failed direct resolution, fetch its video list
+                            // (HTML + RSS + NewPipeExtractor) and resolve the latest/most recent video directly.
+                            // For /streams and /live URLs, resolveChannelVideo already searched /streams + /live HTML + NewPipe,
+                            // so check only the cached playlist here instead of re-downloading multi-MB HTML twice.
+                            val normSourcePath = YouTubeStreamResolver.normalizeYouTubeUrl(source.url)
+                                .substringBefore('?').substringBefore('#').trimEnd('/')
+                            val isStrictLiveUrl = normSourcePath.endsWith("/live", ignoreCase = true) ||
+                                normSourcePath.endsWith("/streams", ignoreCase = true)
+                            if (candidate == null && YouTubeStreamResolver.isYouTubePlaylistOrVideosUrl(source.url)) {
+                                val listInfo = if (isStrictLiveUrl) {
+                                    youtubeResolver.getCachedPlaylist(source.url)
+                                } else {
+                                    youtubeResolver.getCachedPlaylist(source.url) ?: runCatching {
+                                        youtubeResolver.fetchVideoList(source.url, maxItems = 20)
+                                    }.getOrNull()
+                                }
+                                val targetVideo = if (isStrictLiveUrl) {
+                                    listInfo?.videos?.firstOrNull { it.isLive }
+                                } else {
+                                    listInfo?.videos?.firstOrNull()
+                                }
+                                if (targetVideo != null) {
+                                    candidate = youtubeResolver.resolve(
+                                        targetVideo.watchUrl(),
+                                        maxHeight = effHeight,
+                                        skipInnerTube = false,
+                                        knownIsLive = targetVideo.isLive
+                                    )
+                                }
                             }
-                            val targetVideo = if (isStrictLiveUrl) {
-                                listInfo?.videos?.firstOrNull { it.isLive }
-                            } else {
-                                listInfo?.videos?.firstOrNull()
-                            }
-                            if (targetVideo != null) {
-                                resolved = youtubeResolver.resolve(
-                                    targetVideo.watchUrl(),
-                                    maxHeight = effHeight,
-                                    skipInnerTube = false,
-                                    knownIsLive = targetVideo.isLive
-                                )
-                            }
+                            candidate
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
                         }
                         runOnMainImmediate {
                             if (isReleased || sessionId != currentSessionId) return@runOnMainImmediate
