@@ -55,7 +55,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,8 +72,8 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 
 /**
- * Apple Control Center (iOS / macOS / tvOS Liquid Glass HIG) modular bento sheet.
- * Combines icon-paired squircle control tiles, continuous thick optical sliders,
+ * Apple iOS / macOS 27.3.1 Liquid Glass bento Control Center.
+ * Branded header, luminous icon-well squircle tiles, continuous 52.dp optical sliders,
  * segmented sleep timer control, and LAN remote QR module.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -100,21 +99,22 @@ fun TiviTvControlCenter(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(min = 320.dp, max = 940.dp)
+                .widthIn(min = 320.dp, max = 960.dp)
                 .fillMaxWidth(0.94f)
                 .liquidGlass(shape = RoundedCornerShape(TiviRadii.Sheet), tier = GlassTier.Sheet)
                 .clickable(interactionSource = panelInteraction, indication = null) {}
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp)
+                .padding(horizontal = 22.dp, vertical = 18.dp)
                 .testTag("control_center_panel"),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header + live transport badges
+            // Header + Brand Emblem + Live Transport Badges
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
             ) {
+                GlassBrandMark(sizeDp = 28.dp)
                 Text(
                     text = "控制中心",
                     style = TiviType.SheetTitle
@@ -124,12 +124,12 @@ fun TiviTvControlCenter(
                     text = state.networkTransportLabel,
                     bg = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.20f) else TiviColors.AccentBlue.copy(alpha = 0.20f),
                     fg = if (isQuic) TiviColors.AccentEmerald else TiviColors.AccentBlueSoft,
-                    borderColor = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.35f) else TiviColors.AccentBlueSoft.copy(alpha = 0.30f),
+                    borderColor = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.36f) else TiviColors.AccentBlueSoft.copy(alpha = 0.32f),
                     dotColor = if (isQuic) TiviColors.AccentEmerald else TiviColors.AccentBlueSoft
                 )
                 TinyBadge(
                     text = state.decoderLabel,
-                    bg = Color(0x1CFFFFFF),
+                    bg = Color(0x1EFFFFFF),
                     fg = TiviColors.TextSecondary,
                     borderColor = TiviColors.GlassStroke
                 )
@@ -138,10 +138,10 @@ fun TiviTvControlCenter(
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(Color(0x14FFFFFF))
-                            .border(0.6.dp, TiviColors.GlassStroke, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                            .widthIn(max = 180.dp)
+                            .background(Color(0x16FFFFFF))
+                            .border(0.65.dp, TiviColors.GlassStroke, CircleShape)
+                            .padding(horizontal = 11.dp, vertical = 4.5.dp)
+                            .widthIn(max = 184.dp)
                     ) {
                         Text(
                             text = state.currentChannel.name,
@@ -160,6 +160,7 @@ fun TiviTvControlCenter(
                         .testTag("cc_close_button"),
                     shape = CircleShape,
                     containerColor = TiviColors.GlassCard,
+                    borderColor = TiviColors.GlassStroke,
                     fillMaxSize = true,
                     contentPadding = PaddingValues(0.dp)
                 ) {
@@ -178,7 +179,7 @@ fun TiviTvControlCenter(
                         PlaybackModule(
                             state = state,
                             actions = actions,
-                            modifier = Modifier.weight(1.42f)
+                            modifier = Modifier.weight(1.44f)
                         )
                         SourcesModule(
                             state = state,
@@ -188,7 +189,7 @@ fun TiviTvControlCenter(
                         QrModuleVertical(
                             state = state,
                             actions = actions,
-                            modifier = Modifier.width(176.dp)
+                            modifier = Modifier.width(182.dp)
                         )
                     }
                 } else {
@@ -311,7 +312,7 @@ private fun PlaybackModule(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp)
+                .padding(top = 3.dp)
         ) {
             GlassCapsuleSlider(
                 label = "音量",
@@ -355,6 +356,7 @@ private fun SourcesModule(
                 title = "导入源",
                 subtitle = "M3U / YT",
                 active = false,
+                iconTintOverride = TiviColors.AccentBlueSoft,
                 modifier = Modifier.weight(1f).testTag("cc_import")
             ) { actions.onOpenImport() }
             CcTile(
@@ -422,7 +424,7 @@ private fun SourcesModule(
                 .fillMaxWidth()
                 .clip(CircleShape)
                 .background(TiviColors.GlassRecessed)
-                .border(0.6.dp, TiviColors.GlassStroke, CircleShape)
+                .border(0.65.dp, TiviColors.GlassStroke, CircleShape)
                 .padding(3.dp)
         ) {
             timers.forEach { mins ->
@@ -433,7 +435,7 @@ private fun SourcesModule(
                         .weight(1f)
                         .height(48.dp),
                     containerColor = if (active) TiviColors.AccentBlue else Color.Transparent,
-                    borderColor = if (active) Color.White.copy(alpha = 0.30f) else Color.Transparent,
+                    borderColor = if (active) Color.White.copy(alpha = 0.36f) else Color.Transparent,
                     shape = CircleShape,
                     fillMaxSize = true,
                     contentPadding = PaddingValues(0.dp)
@@ -458,7 +460,7 @@ private fun SourcesModule(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
                 fillMaxWidth = true,
                 containerColor = TiviColors.AccentRose.copy(alpha = 0.20f),
-                borderColor = TiviColors.AccentRose.copy(alpha = 0.52f),
+                borderColor = TiviColors.AccentRose.copy(alpha = 0.54f),
                 shape = RoundedCornerShape(TiviRadii.Control)
             ) {
                 Row(
@@ -494,15 +496,15 @@ private fun QrModuleVertical(
             .liquidGlass(shape = RoundedCornerShape(TiviRadii.Module), tier = GlassTier.Module)
             .padding(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(9.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
-            "手机扫码遥控",
+            "手机扫码控制台",
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = TiviColors.TextPrimary
         )
-        QrButton(state = state, sizeDp = 136.dp, onClick = actions::onOpenQrZoom)
+        QrButton(state = state, sizeDp = 142.dp, onClick = actions::onOpenQrZoom)
         Text(
             text = state.remoteUrl.ifBlank { "等待局域网连接" },
             style = TextStyle(
@@ -516,8 +518,9 @@ private fun QrModuleVertical(
         )
         TinyBadge(
             text = if (state.remoteClientCount > 0) "已连接 ${state.remoteClientCount} 台" else "轻触放大扫码",
-            bg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.20f) else Color(0x16FFFFFF),
+            bg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.22f) else Color(0x18FFFFFF),
             fg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald else TiviColors.TextMuted,
+            borderColor = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.36f) else TiviColors.GlassStroke,
             dotColor = if (state.remoteClientCount > 0) TiviColors.AccentEmerald else null
         )
     }
@@ -536,10 +539,10 @@ private fun QrModuleCompact(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        QrButton(state = state, sizeDp = 96.dp, onClick = actions::onOpenQrZoom)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        QrButton(state = state, sizeDp = 98.dp, onClick = actions::onOpenQrZoom)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
-                "手机扫码遥控",
+                "手机扫码控制台",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = TiviColors.TextPrimary
@@ -557,8 +560,9 @@ private fun QrModuleCompact(
             )
             TinyBadge(
                 text = if (state.remoteClientCount > 0) "已连接 ${state.remoteClientCount} 台" else "轻触左侧二维码放大",
-                bg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.20f) else Color(0x16FFFFFF),
+                bg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.22f) else Color(0x18FFFFFF),
                 fg = if (state.remoteClientCount > 0) TiviColors.AccentEmerald else TiviColors.TextMuted,
+                borderColor = if (state.remoteClientCount > 0) TiviColors.AccentEmerald.copy(alpha = 0.36f) else TiviColors.GlassStroke,
                 dotColor = if (state.remoteClientCount > 0) TiviColors.AccentEmerald else null
             )
         }
@@ -577,10 +581,10 @@ private fun QrButton(
             .size(sizeDp)
             .testTag("cc_qr_zoom"),
         containerColor = Color.White,
-        borderColor = Color.White.copy(alpha = 0.5f),
-        shape = RoundedCornerShape(18.dp),
+        borderColor = Color.White.copy(alpha = 0.6f),
+        shape = RoundedCornerShape(20.dp),
         fillMaxSize = true,
-        contentPadding = PaddingValues(8.dp)
+        contentPadding = PaddingValues(9.dp)
     ) {
         val bmp = state.qrBitmap
         if (bmp != null) {
@@ -600,9 +604,6 @@ private fun QrButton(
     }
 }
 
-/**
- * Apple Control Center squircle icon tile with leading circular icon well and crisp dual-line labels.
- */
 @Composable
 private fun CcTile(
     icon: ImageVector,
@@ -616,9 +617,9 @@ private fun CcTile(
 ) {
     GlassActionButton(
         onClick = onClick,
-        modifier = modifier.height(62.dp),
-        containerColor = if (active) accentColor.copy(alpha = 0.88f) else TiviColors.GlassCard,
-        borderColor = if (active) Color.White.copy(alpha = 0.42f) else TiviColors.GlassStroke,
+        modifier = modifier.height(64.dp),
+        containerColor = if (active) accentColor.copy(alpha = 0.90f) else TiviColors.GlassCard,
+        borderColor = if (active) Color.White.copy(alpha = 0.48f) else TiviColors.GlassStroke,
         shape = RoundedCornerShape(TiviRadii.Card),
         fillMaxSize = true,
         contentPadding = PaddingValues(horizontal = 9.dp, vertical = 7.dp)
@@ -630,21 +631,26 @@ private fun CcTile(
         ) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(if (active) Color.White.copy(alpha = 0.24f) else Color(0x1EFFFFFF)),
+                    .background(if (active) Color.White.copy(alpha = 0.28f) else Color(0x20FFFFFF))
+                    .border(
+                        0.55.dp,
+                        if (active) Color.White.copy(alpha = 0.45f) else TiviColors.GlassStroke,
+                        CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = iconTintOverride ?: if (active) Color.White else TiviColors.TextPrimary,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(16.5.dp)
                 )
             }
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
+                verticalArrangement = Arrangement.spacedBy(1.5.dp)
             ) {
                 Text(
                     title,
@@ -659,7 +665,7 @@ private fun CcTile(
                     style = TextStyle(
                         fontFamily = FontFamily.SansSerif,
                         fontSize = 10.sp,
-                        color = if (active) Color(0xEBFFFFFF) else TiviColors.TextMuted,
+                        color = if (active) Color(0xEEFFFFFF) else TiviColors.TextMuted,
                         fontFeatureSettings = TABULAR_NUMS
                     ),
                     maxLines = 1,
@@ -671,8 +677,7 @@ private fun CcTile(
 }
 
 /**
- * Thick continuous Apple Control Center capsule slider with embedded leading icon,
- * luminous white-to-ice progress fill, and exact 48.dp touch target height.
+ * Thick continuous 52.dp Apple Control Center capsule slider with luminous fill and smart ink contrast.
  */
 @Composable
 private fun GlassCapsuleSlider(
@@ -684,70 +689,64 @@ private fun GlassCapsuleSlider(
 ) {
     val safePct = percent.coerceIn(0, 100)
     val ratio = safePct / 100f
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(TiviColors.GlassRecessed)
+            .border(0.68.dp, TiviColors.GlassStroke, RoundedCornerShape(18.dp))
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onChange((r * 100f).toInt())
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val r = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    onChange((r * 100f).toInt())
+                }
+            }
+    ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .clip(RoundedCornerShape(TiviRadii.Card))
-                .background(TiviColors.GlassRecessed)
-                .border(0.65.dp, TiviColors.GlassStroke, RoundedCornerShape(TiviRadii.Card))
-                .pointerInput(Unit) {
-                    detectTapGestures { offset ->
-                        val r = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onChange((r * 100f).toInt())
-                    }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        val r = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        onChange((r * 100f).toInt())
-                    }
-                }
+                .fillMaxWidth(ratio)
+                .fillMaxHeight()
+                .background(TiviColors.SliderFillBrush)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(ratio)
-                    .fillMaxHeight()
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(Color(0xD9E6F2FF), Color(0xF5FFFFFF))
-                        )
-                    )
+            val darkInk = ratio > 0.22f
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (darkInk) TiviColors.TextOnFocus else TiviColors.TextPrimary,
+                modifier = Modifier.size(18.dp)
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val darkInk = ratio > 0.22f
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (darkInk) TiviColors.TextOnFocus else TiviColors.TextPrimary,
-                    modifier = Modifier.size(17.dp)
+            Spacer(modifier = Modifier.width(7.dp))
+            Text(
+                text = label,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (darkInk) TiviColors.TextOnFocus else TiviColors.TextPrimary
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "$safePct%",
+                style = TextStyle(
+                    fontFamily = TiviInterFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (ratio > 0.85f) TiviColors.TextOnFocus else TiviColors.TextPrimary,
+                    fontFeatureSettings = TABULAR_NUMS
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = label,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (darkInk) TiviColors.TextOnFocus else TiviColors.TextPrimary
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    text = "$safePct%",
-                    style = TextStyle(
-                        fontFamily = TiviInterFamily,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (ratio > 0.85f) TiviColors.TextOnFocus else TiviColors.TextPrimary,
-                        fontFeatureSettings = TABULAR_NUMS
-                    )
-                )
-            }
+            )
         }
     }
 }

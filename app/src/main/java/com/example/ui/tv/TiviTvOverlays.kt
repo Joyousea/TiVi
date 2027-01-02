@@ -61,7 +61,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -75,6 +79,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
@@ -87,12 +92,8 @@ import com.example.model.EngineType
 import com.example.ui.ChannelLogoDrawable
 
 /**
- * Unified Apple Liquid Glass interactive surface supporting BOTH physical touchscreens / pointers
- * (phones, foldables, tablets) and D-pad / remote control focus (Android TV / Google TV).
- *
- * Keeps indication = null because androidx.tv.material3.MaterialTheme does not provide
- * LocalIndication; tactile feedback is rendered directly via luminous glass tint, rim light,
- * and calibrated spring scale transitions.
+ * Unified Apple Liquid Glass interactive surface supporting BOTH physical touch/pointer input
+ * and D-pad remote focus with calibrated spring physics and specular edge highlights.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -106,7 +107,7 @@ fun HybridGlassSurface(
     contentColor: Color = TiviColors.TextPrimary,
     focusedContentColor: Color = TiviColors.TextOnFocus,
     border: BorderStroke? = BorderStroke(0.65.dp, TiviColors.GlassStroke),
-    focusedBorder: BorderStroke? = BorderStroke(1.1.dp, TiviColors.GlassStrokeFocused),
+    focusedBorder: BorderStroke? = BorderStroke(1.2.dp, TiviColors.GlassStrokeFocused),
     focusedScale: Float = 1.035f,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable () -> Unit
@@ -118,9 +119,9 @@ fun HybridGlassSurface(
 
     val targetScale = when {
         !enabled -> 1f
-        isPressed -> 0.945f
+        isPressed -> 0.94f
         isFocused -> focusedScale
-        isHovered -> 1.02f
+        isHovered -> 1.022f
         else -> 1f
     }
     val scale by animateFloatAsState(
@@ -132,8 +133,8 @@ fun HybridGlassSurface(
     val resolvedBg = when {
         !enabled -> containerColor.copy(alpha = containerColor.alpha * 0.42f)
         isFocused -> focusedContainerColor
-        isPressed -> Color(0x3DFFFFFF).compositeOver(containerColor)
-        isHovered -> Color(0x1CFFFFFF).compositeOver(containerColor)
+        isPressed -> Color(0x42FFFFFF).compositeOver(containerColor)
+        isHovered -> Color(0x20FFFFFF).compositeOver(containerColor)
         else -> containerColor
     }
     val resolvedContent = when {
@@ -142,10 +143,10 @@ fun HybridGlassSurface(
         else -> contentColor
     }
     val resolvedBorder = when {
-        !enabled -> border?.copy(brush = SolidColor(Color(0x1AFFFFFF)))
+        !enabled -> border?.copy(brush = SolidColor(Color(0x18FFFFFF)))
         isFocused -> focusedBorder
-        isPressed -> BorderStroke(0.85.dp, TiviColors.GlassStrokeStrong)
-        isHovered -> BorderStroke(0.75.dp, TiviColors.GlassStrokeStrong)
+        isPressed -> BorderStroke(0.9.dp, TiviColors.GlassStrokeStrong)
+        isHovered -> BorderStroke(0.8.dp, TiviColors.GlassStrokeStrong)
         else -> border
     }
 
@@ -154,6 +155,7 @@ fun HybridGlassSurface(
     } else {
         Modifier
     }
+    val showTopSpecular = enabled && !isFocused && containerColor.alpha > 0.04f
 
     Box(
         modifier = modifier
@@ -163,6 +165,23 @@ fun HybridGlassSurface(
             }
             .clip(shape)
             .background(resolvedBg, shape)
+            .drawWithContent {
+                if (showTopSpecular) {
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.24f),
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(size.width * 0.14f, 0.75f),
+                        end = Offset(size.width * 0.86f, 0.75f),
+                        strokeWidth = 1f
+                    )
+                }
+                drawContent()
+            }
             .then(borderMod)
             .clickable(
                 interactionSource = interactionSource,
@@ -215,7 +234,7 @@ fun GlassActionButton(
         contentColor = contentColor,
         focusedContentColor = focusedContentColor,
         border = baseBorder,
-        focusedBorder = BorderStroke(1.1.dp, TiviColors.GlassStrokeFocused),
+        focusedBorder = BorderStroke(1.15.dp, TiviColors.GlassStrokeFocused),
         focusedScale = 1.045f,
         contentAlignment = Alignment.Center
     ) {
@@ -228,9 +247,6 @@ fun GlassActionButton(
     }
 }
 
-/**
- * Shared empty / status placeholder view following Apple HIG centered optical balance.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun GlassEmptyState(
@@ -242,33 +258,33 @@ fun GlassEmptyState(
     action: (@Composable () -> Unit)? = null
 ) {
     Column(
-        modifier = modifier.padding(horizontal = 20.dp),
+        modifier = modifier.padding(horizontal = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
             modifier = Modifier
-                .size(56.dp)
-                .liquidGlass(shape = CircleShape, tier = GlassTier.Card),
+                .size(60.dp)
+                .liquidGlass(shape = RoundedCornerShape(20.dp), tier = GlassTier.Module),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = tint.copy(alpha = 0.85f),
-                modifier = Modifier.size(26.dp)
+                tint = tint.copy(alpha = 0.88f),
+                modifier = Modifier.size(28.dp)
             )
         }
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(14.dp))
         Text(
             text = title,
-            fontSize = 14.sp,
+            fontSize = 14.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = if (tint == TiviColors.AccentRose) TiviColors.AccentRose else TiviColors.TextPrimary,
             textAlign = TextAlign.Center
         )
         if (subtitle.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(5.dp))
             Text(
                 text = subtitle,
                 fontSize = 12.sp,
@@ -277,16 +293,15 @@ fun GlassEmptyState(
             )
         }
         if (action != null) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             action()
         }
     }
 }
 
 /**
- * Floating top-right Liquid Glass capsule toolbar.
- * Grouped with subtle hairline dividers matching Apple iOS/macOS floating toolbars.
- * Record/DVR lives cleanly at the top of the right vertical rail (MobileRightDock).
+ * Top-right floating Liquid Glass capsule menu (macOS/iOS 27.3.1 toolbar aesthetic).
+ * Grouped cleanly into navigation (channels/sources), tools (import/PiP), and system (reload/control center).
  */
 @Composable
 fun QuickBarCapsule(
@@ -295,24 +310,58 @@ fun QuickBarCapsule(
     modifier: Modifier = Modifier
 ) {
     BoxWithConstraints(modifier = modifier) {
-        val needsScroll = maxWidth < 316.dp
+        val needsScroll = maxWidth < 332.dp
         val scrollMod = if (needsScroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier
         Row(
             modifier = Modifier
                 .liquidGlass(shape = CircleShape, tier = GlassTier.Floating)
                 .then(scrollMod)
-                .padding(horizontal = 4.dp, vertical = 3.dp),
+                .padding(horizontal = 5.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(0.dp)
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
         ) {
-            QuickIconBtn(Icons.AutoMirrored.Rounded.List, "频道列表", "quick_drawer_button", actions::onOpenDrawer)
-            QuickIconBtn(Icons.Rounded.Tune, "切换线路", "quick_sources_button", actions::onOpenSources)
+            QuickIconBtn(
+                icon = Icons.AutoMirrored.Rounded.List,
+                desc = "频道列表",
+                tag = "quick_drawer_button",
+                onClick = actions::onOpenDrawer
+            )
+            QuickIconBtn(
+                icon = Icons.Rounded.Tune,
+                desc = "切换线路",
+                tag = "quick_sources_button",
+                badgeCount = state.sourceEntries.size.takeIf { it > 1 },
+                onClick = actions::onOpenSources
+            )
             CapsuleDividerVertical()
-            QuickIconBtn(Icons.Rounded.Add, "导入直播源", "quick_import_button", actions::onOpenImport)
-            QuickIconBtn(Icons.Rounded.PictureInPictureAlt, "画中画", "quick_pip_button", actions::onTogglePip)
+            QuickIconBtn(
+                icon = Icons.Rounded.Add,
+                desc = "导入直播源",
+                tag = "quick_import_button",
+                tint = TiviColors.AccentBlueSoft,
+                onClick = actions::onOpenImport
+            )
+            QuickIconBtn(
+                icon = Icons.Rounded.PictureInPictureAlt,
+                desc = "画中画",
+                tag = "quick_pip_button",
+                onClick = actions::onTogglePip
+            )
             CapsuleDividerVertical()
-            QuickIconBtn(Icons.Rounded.Refresh, "刷新当前台", "quick_reload_button", actions::onReload)
-            QuickIconBtn(Icons.Rounded.Widgets, "控制中心", "quick_manage_button", actions::onOpenControlCenter)
+            QuickIconBtn(
+                icon = Icons.Rounded.Refresh,
+                desc = "刷新当前台",
+                tag = "quick_reload_button",
+                onClick = actions::onReload
+            )
+            QuickIconBtn(
+                icon = Icons.Rounded.Widgets,
+                desc = "控制中心",
+                tag = "quick_manage_button",
+                containerColor = Color(0x1EFFFFFF),
+                borderColor = TiviColors.GlassStroke,
+                onClick = actions::onOpenControlCenter
+            )
         }
     }
 }
@@ -321,9 +370,9 @@ fun QuickBarCapsule(
 private fun CapsuleDividerVertical() {
     Box(
         modifier = Modifier
-            .padding(horizontal = 2.dp)
-            .width(0.65.dp)
-            .height(18.dp)
+            .padding(horizontal = 3.dp)
+            .width(0.7.dp)
+            .height(20.dp)
             .background(TiviColors.GlassDividerStrong)
     )
 }
@@ -332,9 +381,9 @@ private fun CapsuleDividerVertical() {
 private fun CapsuleDividerHorizontal() {
     Box(
         modifier = Modifier
-            .padding(vertical = 2.dp)
-            .width(22.dp)
-            .height(0.65.dp)
+            .padding(vertical = 3.dp)
+            .width(24.dp)
+            .height(0.7.dp)
             .background(TiviColors.GlassDividerStrong)
     )
 }
@@ -347,26 +396,53 @@ private fun QuickIconBtn(
     onClick: () -> Unit,
     tint: Color = TiviColors.TextPrimary,
     containerColor: Color = Color.Transparent,
-    borderColor: Color = Color.Transparent
+    borderColor: Color = Color.Transparent,
+    badgeCount: Int? = null
 ) {
-    GlassActionButton(
-        onClick = onClick,
-        modifier = Modifier
-            .size(48.dp)
-            .testTag(tag),
-        shape = CircleShape,
-        containerColor = containerColor,
-        borderColor = borderColor,
-        contentColor = tint,
-        fillMaxSize = true,
-        contentPadding = PaddingValues(0.dp)
-    ) {
-        Icon(imageVector = icon, contentDescription = desc, modifier = Modifier.size(19.dp))
+    Box(contentAlignment = Alignment.Center) {
+        GlassActionButton(
+            onClick = onClick,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(tag),
+            shape = CircleShape,
+            containerColor = containerColor,
+            borderColor = borderColor,
+            contentColor = tint,
+            fillMaxSize = true,
+            contentPadding = PaddingValues(0.dp)
+        ) {
+            Icon(imageVector = icon, contentDescription = desc, modifier = Modifier.size(19.dp))
+        }
+        if (badgeCount != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 6.dp, end = 6.dp)
+                    .clip(CircleShape)
+                    .background(TiviColors.AccentBlue)
+                    .border(0.8.dp, Color.White.copy(alpha = 0.5f), CircleShape)
+                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badgeCount.coerceAtMost(99).toString(),
+                    style = TextStyle(
+                        fontFamily = TiviInterFamily,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontFeatureSettings = TABULAR_NUMS
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 
 /**
- * Dynamic-Island inspired live recording capsule.
+ * Dynamic-Island inspired live recording capsule with soft glowing beacon.
  */
 @Composable
 fun RecStatusPill(
@@ -392,29 +468,29 @@ fun RecStatusPill(
         modifier = modifier
             .height(48.dp)
             .testTag("rec_status_badge"),
-        containerColor = Color(0xC9260B0E),
-        borderColor = TiviColors.AccentRose.copy(alpha = 0.58f),
+        containerColor = Color(0xD42A0B10),
+        borderColor = TiviColors.AccentRose.copy(alpha = 0.65f),
         shape = CircleShape,
-        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp)
+        contentPadding = PaddingValues(horizontal = 15.dp, vertical = 0.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
-                modifier = Modifier.size(12.dp),
+                modifier = Modifier.size(14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
-                        .alpha(dotAlpha * 0.4f)
+                        .size(14.dp)
+                        .alpha(dotAlpha * 0.42f)
                         .clip(CircleShape)
                         .background(TiviColors.AccentRose)
                 )
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(7.5.dp)
                         .alpha(dotAlpha.coerceAtLeast(0.55f))
                         .clip(CircleShape)
                         .background(TiviColors.AccentRose)
@@ -436,7 +512,7 @@ fun RecStatusPill(
 }
 
 /**
- * Apple tvOS / iOS Liquid Glass Now Playing platter card in the bottom-left corner.
+ * Bottom-left Now Playing platter (iOS 27.3.1 Live Activity / Apple TV OSD card).
  */
 @Composable
 fun BottomLeftOsdCard(
@@ -447,7 +523,7 @@ fun BottomLeftOsdCard(
     val channel = state.currentChannel ?: return
     val logoBitmap = remember(channel.id, channel.name, channel.group) {
         ChannelLogoDrawable(ChannelLogoDrawable.resolveSpec(channel.name, channel.group))
-            .toBitmap(width = 108, height = 108)
+            .toBitmap(width = 120, height = 120)
             .asImageBitmap()
     }
     val engineLabel = when (state.currentEngineType) {
@@ -459,25 +535,25 @@ fun BottomLeftOsdCard(
 
     BoxWithConstraints(
         modifier = modifier
-            .widthIn(min = 228.dp, max = 456.dp)
+            .widthIn(min = 236.dp, max = 472.dp)
             .liquidGlass(shape = RoundedCornerShape(TiviRadii.Panel), tier = GlassTier.Floating)
-            .padding(horizontal = 13.dp, vertical = 11.dp)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        val useCompactTwoRow = maxWidth < 388.dp
+        val useCompactTwoRow = maxWidth < 396.dp
         if (useCompactTwoRow) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(9.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(11.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     ChannelLogoGlassFrame(
                         bitmap = logoBitmap,
                         contentDescription = channel.name,
-                        sizeDp = 44.dp
+                        sizeDp = 46.dp
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -485,7 +561,8 @@ fun BottomLeftOsdCard(
                     ) {
                         OsdTitleRow(
                             channelNumber = state.currentChannelNumber,
-                            channelName = channel.name
+                            channelName = channel.name,
+                            isPaused = state.isPaused
                         )
                         OsdBadgesRow(
                             engineLabel = engineLabel,
@@ -524,20 +601,21 @@ fun BottomLeftOsdCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(13.dp)
             ) {
                 ChannelLogoGlassFrame(
                     bitmap = logoBitmap,
                     contentDescription = channel.name,
-                    sizeDp = 50.dp
+                    sizeDp = 54.dp
                 )
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.5.dp)
                 ) {
                     OsdTitleRow(
                         channelNumber = state.currentChannelNumber,
-                        channelName = channel.name
+                        channelName = channel.name,
+                        isPaused = state.isPaused
                     )
                     OsdBadgesRow(
                         engineLabel = engineLabel,
@@ -545,16 +623,17 @@ fun BottomLeftOsdCard(
                         isQuic = isQuic,
                         sourceLabel = state.currentSourceLabel
                     )
-                    if (state.epgCurrentTitle.isNotBlank() || state.osdNotice.isNotBlank()) {
-                        Text(
-                            text = state.osdNotice.ifBlank { state.epgCurrentTitle },
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = if (state.osdNotice.isNotBlank()) TiviColors.AccentAmber else TiviColors.TextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val subtitle = state.osdNotice.ifBlank {
+                        state.epgCurrentTitle.ifBlank { channel.group }
                     }
+                    Text(
+                        text = subtitle,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (state.osdNotice.isNotBlank()) TiviColors.AccentAmber else TiviColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (state.epgProgressPercent > 0) {
                         GlassProgressBar(percent = state.epgProgressPercent)
                     }
@@ -567,16 +646,21 @@ fun BottomLeftOsdCard(
 
 @Composable
 private fun ChannelLogoGlassFrame(
-    bitmap: androidx.compose.ui.graphics.ImageBitmap,
+    bitmap: ImageBitmap,
     contentDescription: String,
-    sizeDp: androidx.compose.ui.unit.Dp
+    sizeDp: Dp
 ) {
+    val shape = RoundedCornerShape(15.dp)
     Box(
         modifier = Modifier
             .size(sizeDp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0x1FFFFFFF))
-            .border(0.65.dp, TiviColors.GlassStrokeStrong, RoundedCornerShape(14.dp))
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0x28FFFFFF), Color(0x10FFFFFF))
+                )
+            )
+            .border(0.75.dp, TiviColors.GlassStrokeStrong, shape)
     ) {
         Image(
             bitmap = bitmap,
@@ -589,7 +673,8 @@ private fun ChannelLogoGlassFrame(
 @Composable
 private fun OsdTitleRow(
     channelNumber: Int,
-    channelName: String
+    channelName: String,
+    isPaused: Boolean
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -597,9 +682,10 @@ private fun OsdTitleRow(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(7.dp))
-                .background(TiviColors.AccentBlue.copy(alpha = 0.24f))
-                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                .clip(RoundedCornerShape(7.5.dp))
+                .background(TiviColors.AccentBlue.copy(alpha = 0.28f))
+                .border(0.6.dp, TiviColors.AccentBlueSoft.copy(alpha = 0.42f), RoundedCornerShape(7.5.dp))
+                .padding(horizontal = 6.5.dp, vertical = 1.5.dp)
         ) {
             Text(
                 text = channelNumber.toString().padStart(2, '0'),
@@ -614,13 +700,19 @@ private fun OsdTitleRow(
         }
         Text(
             text = channelName,
-            fontSize = 15.sp,
+            fontSize = 15.5.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.25).sp,
+            letterSpacing = (-0.28).sp,
             color = TiviColors.TextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
+        )
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (isPaused) TiviColors.AccentAmber else TiviColors.AccentEmerald)
         )
     }
 }
@@ -641,13 +733,13 @@ private fun OsdBadgesRow(
             text = engineLabel,
             bg = TiviColors.AccentBlue.copy(alpha = 0.22f),
             fg = TiviColors.AccentBlueSoft,
-            borderColor = TiviColors.AccentBlueSoft.copy(alpha = 0.28f)
+            borderColor = TiviColors.AccentBlueSoft.copy(alpha = 0.30f)
         )
         TinyBadge(
             text = transportLabel,
-            bg = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.20f) else Color(0x1FFFFFFF),
+            bg = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.20f) else Color(0x1EFFFFFF),
             fg = if (isQuic) TiviColors.AccentEmerald else TiviColors.TextSecondary,
-            borderColor = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.32f) else Color(0x1AFFFFFF),
+            borderColor = if (isQuic) TiviColors.AccentEmerald.copy(alpha = 0.34f) else Color(0x1CFFFFFF),
             dotColor = if (isQuic) TiviColors.AccentEmerald else null
         )
         if (sourceLabel.isNotBlank()) {
@@ -663,19 +755,19 @@ private fun OsdBadgesRow(
 }
 
 @Composable
-private fun GlassProgressBar(percent: Int) {
+fun GlassProgressBar(percent: Int, heightDp: Dp = 4.dp) {
     val ratio = (percent.coerceIn(0, 100) / 100f)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(3.5.dp)
+            .height(heightDp)
             .clip(CircleShape)
-            .background(Color(0x2BFFFFFF))
+            .background(Color(0x2EFFFFFF))
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth(ratio)
-                .height(3.5.dp)
+                .height(heightDp)
                 .clip(CircleShape)
                 .background(TiviColors.ProgressFillBrush)
         )
@@ -696,8 +788,8 @@ private fun OsdActionButtons(
             modifier = Modifier
                 .size(48.dp)
                 .testTag("osd_mute_button"),
-            containerColor = if (state.isMuted) TiviColors.AccentRose.copy(alpha = 0.28f) else Color(0x1CFFFFFF),
-            borderColor = if (state.isMuted) TiviColors.AccentRose.copy(alpha = 0.58f) else TiviColors.GlassStroke,
+            containerColor = if (state.isMuted) TiviColors.AccentRose.copy(alpha = 0.28f) else Color(0x20FFFFFF),
+            borderColor = if (state.isMuted) TiviColors.AccentRose.copy(alpha = 0.60f) else TiviColors.GlassStrokeStrong,
             shape = CircleShape,
             fillMaxSize = true,
             contentPadding = PaddingValues(0.dp)
@@ -717,8 +809,8 @@ private fun OsdActionButtons(
             modifier = Modifier
                 .size(48.dp)
                 .testTag("osd_favorite_button"),
-            containerColor = if (state.isFavorite) TiviColors.AccentAmber.copy(alpha = 0.24f) else Color(0x1CFFFFFF),
-            borderColor = if (state.isFavorite) TiviColors.AccentAmber.copy(alpha = 0.52f) else TiviColors.GlassStroke,
+            containerColor = if (state.isFavorite) TiviColors.AccentAmber.copy(alpha = 0.24f) else Color(0x20FFFFFF),
+            borderColor = if (state.isFavorite) TiviColors.AccentAmber.copy(alpha = 0.56f) else TiviColors.GlassStrokeStrong,
             contentColor = if (state.isFavorite) TiviColors.AccentAmber else TiviColors.TextPrimary,
             shape = CircleShape,
             fillMaxSize = true,
@@ -734,8 +826,7 @@ private fun OsdActionButtons(
 }
 
 /**
- * Left-side Liquid Glass channel list handle inside the HUD.
- * Provides an unmistakable, ergonomic one-tap entrance into the left channel drawer.
+ * Floating left-edge handle inside the HUD with luminous icon well and tabular count.
  */
 @Composable
 fun LeftDrawerHandle(
@@ -746,9 +837,9 @@ fun LeftDrawerHandle(
     GlassActionButton(
         onClick = onClick,
         modifier = modifier
-            .widthIn(min = 48.dp)
+            .widthIn(min = 50.dp)
             .testTag("left_drawer_button"),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(24.dp),
         containerColor = TiviColors.GlassFloatingTop,
         borderColor = TiviColors.GlassStrokeStrong,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp)
@@ -759,9 +850,10 @@ fun LeftDrawerHandle(
         ) {
             Box(
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(30.dp)
                     .clip(CircleShape)
-                    .background(TiviColors.AccentBlue.copy(alpha = 0.22f)),
+                    .background(TiviColors.AccentBlue.copy(alpha = 0.26f))
+                    .border(0.6.dp, TiviColors.AccentBlueSoft.copy(alpha = 0.40f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -773,7 +865,7 @@ fun LeftDrawerHandle(
             }
             Text(
                 text = "频道",
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
@@ -783,8 +875,8 @@ fun LeftDrawerHandle(
                     style = TextStyle(
                         fontFamily = TiviInterFamily,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = TiviColors.TextMuted,
+                        fontWeight = FontWeight.Bold,
+                        color = TiviColors.AccentBlueSoft,
                         fontFeatureSettings = TABULAR_NUMS
                     ),
                     maxLines = 1
@@ -795,8 +887,7 @@ fun LeftDrawerHandle(
 }
 
 /**
- * Ultra-clean frosted left-edge pull tab remaining accessible even when the HUD auto-hides.
- * Keeps a full 48.dp touch target width while staying visually minimal.
+ * Subtle frosted left-edge pull tab remaining accessible even when the HUD auto-hides.
  */
 @Composable
 fun LeftEdgeDrawerTab(
@@ -808,7 +899,7 @@ fun LeftEdgeDrawerTab(
         onClick = onClick,
         modifier = modifier
             .width(48.dp)
-            .height(88.dp)
+            .height(92.dp)
             .testTag("left_edge_drawer_tab"),
         shape = tabShape,
         containerColor = Color.Transparent,
@@ -823,24 +914,24 @@ fun LeftEdgeDrawerTab(
         Box(
             modifier = Modifier
                 .width(18.dp)
-                .height(70.dp)
+                .height(74.dp)
                 .liquidGlass(shape = tabShape, tier = GlassTier.Floating),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .width(3.dp)
-                    .height(30.dp)
+                    .width(3.2.dp)
+                    .height(32.dp)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.78f))
+                    .background(Color.White.copy(alpha = 0.82f))
             )
         }
     }
 }
 
 /**
- * Right vertical Liquid Glass dock housing the relocated Record/DVR button,
- * Volume +/- steppers, and Touch Lock toggle.
+ * Right vertical Liquid Glass dock (iOS 27.3.1 floating rail):
+ * Record/DVR trigger, Volume +/- with live tabular percentage readout, and Touch Lock toggle.
  */
 @Composable
 fun MobileRightDock(
@@ -852,12 +943,10 @@ fun MobileRightDock(
     Column(
         modifier = modifier
             .liquidGlass(shape = CircleShape, tier = GlassTier.Floating)
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp),
+            .padding(horizontal = 4.dp, vertical = 5.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Relocated Record / DVR control at the top of the right rail.
-        // Only compose rememberInfiniteTransition while actively recording.
         if (isRec) {
             ActiveRecordDockButton(onClick = actions::onOpenDvr)
         } else {
@@ -866,13 +955,32 @@ fun MobileRightDock(
                 desc = "录像中心",
                 tag = "dock_dvr_button",
                 tint = TiviColors.AccentRose,
-                containerColor = Color.Transparent,
-                borderColor = Color.Transparent,
+                containerColor = TiviColors.AccentRose.copy(alpha = 0.14f),
+                borderColor = TiviColors.AccentRose.copy(alpha = 0.28f),
                 onClick = actions::onOpenDvr
             )
         }
         CapsuleDividerHorizontal()
         QuickIconBtn(Icons.AutoMirrored.Rounded.VolumeUp, "音量加", "dock_vol_up", { actions.onAdjustVolume(1) })
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (state.isMuted) TiviColors.AccentRose.copy(alpha = 0.20f) else Color(0x16FFFFFF))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (state.isMuted) "静音" else "${state.volumePercent}",
+                style = TextStyle(
+                    fontFamily = if (state.isMuted) FontFamily.SansSerif else TiviInterFamily,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.isMuted) TiviColors.AccentRose else TiviColors.TextSecondary,
+                    fontFeatureSettings = TABULAR_NUMS
+                ),
+                maxLines = 1
+            )
+        }
         QuickIconBtn(Icons.AutoMirrored.Rounded.VolumeDown, "音量减", "dock_vol_down", { actions.onAdjustVolume(-1) })
         CapsuleDividerHorizontal()
         QuickIconBtn(
@@ -880,8 +988,8 @@ fun MobileRightDock(
             desc = "锁屏开关",
             tag = "dock_lock_button",
             tint = if (state.isTouchLocked) TiviColors.AccentAmber else TiviColors.TextPrimary,
-            containerColor = if (state.isTouchLocked) TiviColors.AccentAmber.copy(alpha = 0.22f) else Color.Transparent,
-            borderColor = if (state.isTouchLocked) TiviColors.AccentAmber.copy(alpha = 0.50f) else Color.Transparent,
+            containerColor = if (state.isTouchLocked) TiviColors.AccentAmber.copy(alpha = 0.24f) else Color.Transparent,
+            borderColor = if (state.isTouchLocked) TiviColors.AccentAmber.copy(alpha = 0.54f) else Color.Transparent,
             onClick = actions::onToggleTouchLock
         )
     }
@@ -904,8 +1012,8 @@ private fun ActiveRecordDockButton(onClick: () -> Unit) {
         desc = "录制中，打开录像中心",
         tag = "dock_dvr_button",
         tint = TiviColors.AccentRose.copy(alpha = recAlpha),
-        containerColor = TiviColors.AccentRose.copy(alpha = 0.24f),
-        borderColor = TiviColors.AccentRose.copy(alpha = 0.60f),
+        containerColor = TiviColors.AccentRose.copy(alpha = 0.26f),
+        borderColor = TiviColors.AccentRose.copy(alpha = 0.65f),
         onClick = onClick
     )
 }
@@ -921,19 +1029,19 @@ fun NumericJumpCard(buffer: String, modifier: Modifier = Modifier) {
         Column(
             modifier = Modifier
                 .liquidGlass(
-                    shape = RoundedCornerShape(TiviRadii.Module),
+                    shape = RoundedCornerShape(TiviRadii.Panel),
                     tier = GlassTier.Floating,
-                    accentRim = TiviColors.AccentBlueSoft.copy(alpha = 0.55f)
+                    accentRim = TiviColors.AccentBlueSoft.copy(alpha = 0.58f)
                 )
-                .padding(horizontal = 24.dp, vertical = 12.dp),
+                .padding(horizontal = 26.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = "频道跳转",
-                fontSize = 10.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = TiviColors.AccentBlueSoft,
-                letterSpacing = 0.6.sp
+                letterSpacing = 0.8.sp
             )
             Text(
                 text = buffer,
@@ -987,7 +1095,7 @@ fun TinyBadge(
             .clip(CircleShape)
             .background(bg)
             .then(borderMod)
-            .padding(horizontal = 7.dp, vertical = 2.5.dp),
+            .padding(horizontal = 7.5.dp, vertical = 2.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {

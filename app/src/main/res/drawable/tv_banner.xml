@@ -6,15 +6,28 @@
         <shape android:shape="rectangle">
             <gradient
                 android:angle="315"
-                android:centerColor="#FF0D1D38"
-                android:endColor="#FF050B18"
-                android:startColor="#FF122C5A"
+                android:centerColor="#FF0A1424"
+                android:endColor="#FF040810"
+                android:startColor="#FF102446"
                 android:type="linear" />
         </shape>
     </item>
     <item
-        android:width="84dp"
-        android:height="84dp"
+        android:width="320dp"
+        android:height="180dp">
+        <shape android:shape="rectangle">
+            <gradient
+                android:gradientRadius="160dp"
+                android:centerX="0.5"
+                android:centerY="0.46"
+                android:startColor="#2664D2FF"
+                android:endColor="#00000000"
+                android:type="radial" />
+        </shape>
+    </item>
+    <item
+        android:width="92dp"
+        android:height="92dp"
         android:gravity="center"
-        android:drawable="@drawable/tiviauto_liquid_icon_fg" />
+        android:drawable="@drawable/tiviauto_brand_mark" />
 </layer-list>

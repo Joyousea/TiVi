@@ -113,7 +113,7 @@ class WebViewController(
 
     private val sniffEmittedForSession = AtomicBoolean(false)
     private val reportedSniffUrls: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
-    private val defaultVideoPoster: Bitmap by lazy {
+    private val blankVideoPosterBitmap: Bitmap by lazy {
         Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
             eraseColor(0xFF000000.toInt())
         }
@@ -191,7 +191,7 @@ class WebViewController(
         }
         runCatching { webView.addJavascriptInterface(TiviJsBridge(), JS_BRIDGE_NAME) }
         webView.webChromeClient = object : WebChromeClient() {
-            override fun getDefaultVideoPoster(): Bitmap = defaultVideoPoster
+            override fun getDefaultVideoPoster(): Bitmap = this@WebViewController.blankVideoPosterBitmap
 
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request == null) return
@@ -856,6 +856,9 @@ class WebViewController(
                     webView.evaluateJavascript("(function(){try{${s.jsCode}}catch(e){console.error('TiviAuto UserScript error:',e);}})();", null)
                 }
             }
+            if (!YouTubeStreamResolver.isYouTubeUrl(url)) {
+                runCatching { webView.evaluateJavascript(VIDEO_ERROR_WATCHDOG_JS, null) }
+            }
             callbacks.onScriptEvaluated(sessionId, matched.joinToString(", ") { it.name }, false)
         } else {
             runCatching { webView.evaluateJavascript(UNIVERSAL_VIDEO_RESIZE_JS, null) }
@@ -1197,13 +1200,39 @@ class WebViewController(
         }
 
         private const val RESET_SCRIPT_LOCKS_JS =
-            "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;window.__TVAUTO_USER_PAUSED__=false;" +
+            "window.__TIVIAUTO_RESIZE_ACTIVE__=false;window.__TIVIAUTO_INJECTED__=false;window.__TVAUTO_SITE_INJECTED__=false;window.__TVAUTO_USER_PAUSED__=false;window.__TVAUTO_ERR_WATCH__=false;" +
                 "if(window.__TIVIAUTO_RESIZE_TIMER__){clearTimeout(window.__TIVIAUTO_RESIZE_TIMER__);clearInterval(window.__TIVIAUTO_RESIZE_TIMER__);window.__TIVIAUTO_RESIZE_TIMER__=null;}" +
                 "if(window.__TVAUTO_SITE_TIMER__){clearTimeout(window.__TVAUTO_SITE_TIMER__);clearInterval(window.__TVAUTO_SITE_TIMER__);window.__TVAUTO_SITE_TIMER__=null;}" +
                 "if(window.__TVAUTO_YT_KEEPALIVE__){clearInterval(window.__TVAUTO_YT_KEEPALIVE__);window.__TVAUTO_YT_KEEPALIVE__=null;}" +
                 "if(window.__TIVIAUTO_OBSERVER__){try{window.__TIVIAUTO_OBSERVER__.disconnect();}catch(e){}window.__TIVIAUTO_OBSERVER__=null;}"
 
-        private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.removeAttribute('src');m.load();}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
+        private val VIDEO_ERROR_WATCHDOG_JS = """
+            (function(){
+                if(window.__TVAUTO_ERR_WATCH__)return;
+                window.__TVAUTO_ERR_WATCH__=true;
+                document.addEventListener('error',function(ev){
+                    try{
+                        var el=ev&&ev.target;
+                        if(!el||el.tagName!=='VIDEO'||!el.error)return;
+                        var src=el.currentSrc||el.getAttribute('src')||'';
+                        if(!src)return;
+                        setTimeout(function(){
+                            try{
+                                if(!window.__TVAUTO_ERR_WATCH__)return;
+                                var ready=(el.readyState>=2&&(el.videoWidth||0)>=64&&(el.videoHeight||0)>=64);
+                                if(el.error&&!ready&&window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamError==='function'){
+                                    var c=el.error.code||0;
+                                    var msg=(c===3||c===4)?'网页视频格式不支持，正在切线':'网页视频播放失败，正在切线';
+                                    window.$JS_BRIDGE_NAME.onStreamError(msg);
+                                }
+                            }catch(e){}
+                        },1500);
+                    }catch(e){}
+                },true);
+            })();
+        """.trimIndent()
+
+        private val STOP_ALL_MEDIA_JS = "(function(){$RESET_SCRIPT_LOCKS_JS function s(d){if(!d)return;d.querySelectorAll('video,audio').forEach(function(m){try{m.muted=true;m.volume=0;m.pause();m.srcObject=null;m.querySelectorAll('source').forEach(function(sc){sc.remove();});m.removeAttribute('src');}catch(e){}});d.querySelectorAll('iframe').forEach(function(f){try{s(f.contentDocument);}catch(e){}});}s(document);})();"
 
         // Clean baseline fullscreen hijacking (no fetch/XHR/video.src monkey-patching and no forced viewport overrides)
         private val UNIVERSAL_VIDEO_RESIZE_JS = """
@@ -1310,6 +1339,19 @@ class WebViewController(
                         v.addEventListener('loadeddata',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                         v.addEventListener('playing',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
                         v.addEventListener('canplay',function(){if(hasDecodedVideoFrame(v)){forceFullscreenStyle(target);notifyReady(v);}});
+                        v.addEventListener('error',function(){
+                            if(notified||stopped)return;
+                            var src=v.currentSrc||v.getAttribute('src')||'';
+                            if(!src)return;
+                            setTimeout(function(){
+                                if(notified||stopped)return;
+                                if(v.error&&!hasDecodedVideoFrame(v)&&window.$JS_BRIDGE_NAME&&typeof window.$JS_BRIDGE_NAME.onStreamError==='function'){
+                                    var code=v.error.code||0;
+                                    var msg=(code===3||code===4)?'网页视频格式不支持，正在切线':'网页视频播放失败，正在切线';
+                                    window.$JS_BRIDGE_NAME.onStreamError(msg);
+                                }
+                            },1500);
+                        });
                     }
                     forceFullscreenStyle(target);
                     if(hasDecodedVideoFrame(v)){notifyReady(v);return true;}

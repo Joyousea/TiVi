@@ -423,16 +423,10 @@ class ExoPlayerController(
 
     fun isUsingSoftwareDecoder(): Boolean = useSoftwareDecoder
 
-    fun getDecoderModeLabel(): String {
-        val base = if (useSoftwareDecoder) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
-        return if (isFfmpegAudioExtensionAvailable()) "$base · FFmpeg音频" else base
-    }
+    fun getDecoderModeLabel(): String =
+        if (useSoftwareDecoder) DECODER_LABEL_SOFTWARE else DECODER_LABEL_HARDWARE
 
     fun getShortDecoderLabel(): String = if (useSoftwareDecoder) "软解" else "硬解"
-
-    fun isFfmpegAudioAvailable(): Boolean = isFfmpegAudioExtensionAvailable()
-
-    fun getAudioExtensionLabel(): String = if (isFfmpegAudioExtensionAvailable()) "FFmpeg音频" else ""
 
     private fun rebuildPlayerAndReload(preferSoftware: Boolean) {
         val savedSessionId = activeSessionId
@@ -938,7 +932,10 @@ class ExoPlayerController(
         val runnable = Runnable {
             if (isReleased || sessionId != activeSessionId) return@Runnable
             if (hasRenderedFirstFrame || lastObservedVideoWidth > 0) return@Runnable
-            if (!exoPlayer.playWhenReady || exoPlayer.playbackState != Player.STATE_READY) return@Runnable
+            val isReadyPlaying = runCatching {
+                exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_READY
+            }.getOrDefault(false)
+            if (!isReadyPlaying) return@Runnable
             if (!useSoftwareDecoder && !hasAutoFallenBackToSoftware && activeResolvedUrl.isNotBlank()) {
                 hasAutoFallenBackToSoftware = true
                 useSoftwareDecoder = true
@@ -1162,12 +1159,6 @@ class ExoPlayerController(
 
         const val DECODER_LABEL_HARDWARE = "解码模式：硬件加速"
         const val DECODER_LABEL_SOFTWARE = "解码模式：系统软解"
-
-        fun resolveExtensionRendererMode(preferSoftware: Boolean): Int {
-            return DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
-        }
-
-        fun isFfmpegAudioExtensionAvailable(): Boolean = false
 
         private val RESIZE_MODES = listOf(
             AspectRatioFrameLayout.RESIZE_MODE_FIT to "画面比例：原始比例",

@@ -547,10 +547,6 @@ class DualEngineManager(
 
     fun getShortDecoderLabel(): String = exoController.getShortDecoderLabel()
 
-    fun isFfmpegAudioAvailable(): Boolean = exoController.isFfmpegAudioAvailable()
-
-    fun getAudioExtensionLabel(): String = exoController.getAudioExtensionLabel()
-
     fun cycleWebRenderMode(): String = webController.cycleWebRenderMode()
 
     fun getWebRenderModeLabel(): String = webController.getWebRenderModeLabel()
@@ -1474,6 +1470,9 @@ class DualEngineManager(
     private fun resolveEngine(source: StreamSource): EngineType {
         // Never send a YouTube page/playlist HTML URL directly into ExoPlayer (prevents "无法识别流格式")
         if (YouTubeStreamResolver.isYouTubeUrl(source.url)) return EngineType.WEB
+        if (source.engine == EngineType.WEB && !webController.isRawMode && Repository.isExtensionlessDirectStreamUrl(source.url)) {
+            return EngineType.EXO
+        }
         return when (source.engine) {
             EngineType.EXO -> EngineType.EXO
             EngineType.WEB -> EngineType.WEB
@@ -1487,7 +1486,8 @@ class DualEngineManager(
                     lower.startsWith("rtmp://") ||
                     lower.startsWith("rtsp://") ||
                     lower.contains("/stream/") ||
-                    lower.contains("/hls/")
+                    lower.contains("/hls/") ||
+                    Repository.isExtensionlessDirectStreamUrl(source.url)
                 if (looksLikeStream) EngineType.EXO else EngineType.WEB
             }
         }

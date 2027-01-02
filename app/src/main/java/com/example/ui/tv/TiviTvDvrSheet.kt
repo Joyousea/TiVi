@@ -110,6 +110,21 @@ fun TiviTvDvrSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(TiviColors.AccentRose.copy(alpha = 0.20f))
+                        .border(0.65.dp, TiviColors.AccentRose.copy(alpha = 0.44f), RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.FiberManualRecord,
+                        contentDescription = null,
+                        tint = TiviColors.AccentRose,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

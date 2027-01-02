@@ -1320,6 +1320,9 @@ class Repository private constructor(private val appContext: Context) {
                     channelChanged = true
                     val normalized = com.example.player.YouTubeStreamResolver.normalizeYouTubeUrl(src.url)
                     src.copy(url = normalized, engine = EngineType.WEB)
+                } else if (src.engine == EngineType.WEB && isExtensionlessDirectStreamUrl(src.url)) {
+                    channelChanged = true
+                    src.copy(engine = EngineType.EXO)
                 } else {
                     src
                 }
@@ -1859,6 +1862,15 @@ class Repository private constructor(private val appContext: Context) {
             return text.removePrefix("\uFEFF")
         }
 
+        internal fun isExtensionlessDirectStreamUrl(rawUrl: String): Boolean {
+            val lower = cleanStreamUrl(rawUrl).lowercase()
+            if (com.example.player.YouTubeStreamResolver.isYouTubeUrl(lower)) return false
+            return lower.contains("/stream/live/") ||
+                lower.contains("/stream/tvb/") ||
+                lower.contains("/stream/hls/") ||
+                lower.contains("/stream/ts/")
+        }
+
         fun inferEngineType(rawUrl: String): EngineType {
             val cleaned = cleanStreamUrl(rawUrl)
             if (com.example.player.YouTubeStreamResolver.isYouTubeUrl(cleaned)) return EngineType.WEB
@@ -1871,6 +1883,7 @@ class Repository private constructor(private val appContext: Context) {
                 lower.contains(".m3u8") || lower.contains(".flv") || lower.contains(".mp4") ||
                 lower.contains(".ts") || lower.contains(".mpd") ||
                 lower.contains("/hls/") || lower.contains("/rtp/") || lower.contains("/udp/") ||
+                isExtensionlessDirectStreamUrl(cleaned) ||
                 STREAM_PORT_REGEX.containsMatchIn(lower)
             ) EngineType.EXO else EngineType.WEB
         }

@@ -468,7 +468,7 @@ fun TiviTvRoot(
                             .align(Alignment.BottomStart)
                             .then(
                                 if (isCompactHeight) {
-                                    Modifier.padding(end = 68.dp)
+                                    Modifier.padding(end = 72.dp)
                                 } else {
                                     Modifier.fillMaxWidth()
                                 }
@@ -594,15 +594,16 @@ private fun LiquidLoadingCapsule(
     )
     Row(
         modifier = Modifier
-            .liquidGlass(shape = RoundedCornerShape(TiviRadii.Module), tier = GlassTier.Floating)
+            .liquidGlass(shape = RoundedCornerShape(TiviRadii.Panel), tier = GlassTier.Floating)
             .padding(horizontal = 22.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Canvas(modifier = Modifier.size(22.dp)) {
+        GlassBrandMark(sizeDp = 30.dp)
+        Canvas(modifier = Modifier.size(20.dp)) {
             drawCircle(
                 color = Color.White.copy(alpha = 0.16f),
-                style = Stroke(width = 2.6.dp.toPx())
+                style = Stroke(width = 2.5.dp.toPx())
             )
             drawArc(
                 brush = Brush.sweepGradient(
@@ -615,7 +616,7 @@ private fun LiquidLoadingCapsule(
                 startAngle = angle,
                 sweepAngle = 220f,
                 useCenter = false,
-                style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

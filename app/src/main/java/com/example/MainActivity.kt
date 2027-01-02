@@ -36,12 +36,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -841,7 +835,8 @@ class MainActivity : ComponentActivity() {
 
         val initFailure = runCatching {
             TiviAutoApp.recordStage(this, "before_app_container")
-            val tiviApp = application as TiviAutoApp
+            val tiviApp = (application as? TiviAutoApp)
+                ?: throw IllegalStateException("Application 实例异常")
             tiviApp.appContainerInitError?.let { throw it }
             val appContainer = tiviApp.appContainerOrNull()
                 ?: throw IllegalStateException("AppContainer 未能完成初始化")
@@ -939,7 +934,7 @@ class MainActivity : ComponentActivity() {
             if (!isFinishing && !isDestroyed) {
                 TiviAutoApp.markStartupHealthy(this)
             }
-        }, 4_000L)
+        }, 1_200L)
 
         runCatching { observeChannels() }
         runCatching { observeDvrState() }
